@@ -22,6 +22,8 @@ async function main() {
   const executablePath = process.env.CHROMIUM_PATH;
   if (executablePath) await fs.access(executablePath);
   const { createPanelService } = await import(pathToFileURL(path.join(appRoot, 'lib', 'panel-service.mjs')).href);
+  const { sign, secret } = await import(pathToFileURL(path.join(appRoot, 'lib', 'runtime.mjs')).href);
+  const { openThreadBindings } = await import(pathToFileURL(path.join(appRoot, 'lib', 'thread-bindings.mjs')).href);
   const parent = { id: 'test-plugin', name: '测试插件', kind: 'plugin', defaultEnabled: true, available: true, effective: null, childIds: ['test-skill'], source: '浏览器测试夹具' };
   const child = { id: 'test-skill', name: '测试技能', kind: 'skill', defaultEnabled: true, available: true, effective: null, parentId: parent.id, source: '浏览器测试夹具' };
   const catalog = [parent, child];
@@ -185,8 +187,12 @@ async function main() {
     assert.equal(saved.config.background, '');
     assert.deepEqual(saved.config.overrides, {});
     checks.push('Reset is staged; Cancel discards it; Apply saves the empty overlay');
-    await page.locator('#history').evaluate(node => { node.open = true; });
+    await page.locator('#tab-versions').click();
     await page.getByRole('button', { name: '恢复版本 1', exact: true }).click();
+    await page.getByRole('button', { name: '确认恢复版本 1', exact: true }).waitFor();
+    assert.equal((await service.state()).config.revision, 2, 'Preview must never mutate the current task');
+    assert.match(await page.locator('.history-editor').innerText(), /中文项目伙伴/);
+    await page.getByRole('button', { name: '确认恢复版本 1', exact: true }).click();
     await waitVersion(page, 3);
     assert.equal((await service.state()).config.persona, '中文项目伙伴');
     checks.push('History rollback restores content as new revision v3');
@@ -203,7 +209,7 @@ async function main() {
     await page.reload();
     await waitVersion(page, 3);
     await page.locator('#expand').click();
-    await page.locator('#history').evaluate(node => { node.open = true; });
+    await page.locator('#tab-versions').click();
     assert.equal(await page.locator('.history-item[data-revision="1"] .history-label').innerText(), '中文审阅伙伴');
     checks.push('Current version can be renamed durably without changing configuration; current deletion is protected');
 
@@ -226,6 +232,9 @@ async function main() {
     await manage(1).click();
     await page.getByRole('button', { name: '重命名版本 1', exact: true }).click();
     await page.getByRole('textbox', { name: '版本 1 的名称', exact: true }).fill('保留的名称草稿');
+    await page.locator('#tab-profile').click();
+    await page.locator('#tab-versions').click();
+    assert.equal(await page.locator('#version-name').inputValue(), '保留的名称草稿');
     const concurrentState = await service.state();
     const concurrentRename = await fetch(service.url + '/api/history/rename', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: service.origin },
@@ -244,12 +253,61 @@ async function main() {
     assert.equal(await page.locator('#version-name').count(), 0);
     checks.push('Concurrent history edits return 409; polling and conflict preserve rename draft until explicit reload');
 
+    await page.locator('#tab-profile').click();
     await page.locator('#persona').fill('未保存的人设草稿');
+    await page.locator('#tab-versions').click();
     assert.equal(await manage(1).isDisabled(), true);
     assert.equal(await page.locator('#persona').inputValue(), '未保存的人设草稿');
+    await page.locator('#history > summary').click();
     await page.locator('#cancel').click();
     assert.deepEqual((await service.state()).config, beforeHistoryEdits);
     checks.push('Unsaved profile drafts disable history management and are never overwritten by it');
+
+    await page.locator('#history-search').fill('无匹配结果');
+    await page.locator('#history-list .history-note').filter({ hasText: '暂无记录' }).waitFor();
+    await page.locator('#history-search').fill('另一面板');
+    await page.locator('.history-label').filter({ hasText: '另一面板命名' }).waitFor();
+    assert.equal(await page.locator('.history-item').count(), 1);
+    checks.push('Version search and tab changes preserve a pending rename and current configuration');
+
+    await page.locator('#tab-profile').click();
+    const download = page.waitForEvent('download');
+    await page.locator('#export').click();
+    const exported = JSON.parse(await fs.readFile(await (await download).path(), 'utf8'));
+    assert.deepEqual(Object.keys(exported).sort(), ['background', 'format', 'overrides', 'persona', 'version']);
+    assert.ok(!JSON.stringify(exported).includes(binding.threadId));
+    assert.deepEqual(exported.overrides, beforeHistoryEdits.overrides);
+    const imported = { ...exported, persona: '导入后的草稿', overrides: { 'mcp:removed': 'off' } };
+    await page.locator('#preset-file').setInputFiles({
+      name: 'example.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)),
+    });
+    await page.locator('#save-status').filter({ hasText: '已导入草稿' }).waitFor();
+    assert.equal(await page.locator('#persona').inputValue(), imported.persona);
+    assert.deepEqual((await service.state()).config, beforeHistoryEdits);
+    checks.push('Explicit preset export omits private task metadata and import only creates a draft');
+
+    page.once('dialog', dialog => dialog.accept());
+    await page.reload();
+    await waitVersion(page, 3);
+    await page.locator('#expand').click();
+    assert.equal(await page.locator('#persona').inputValue(), imported.persona);
+    assert.match(await page.locator('#save-status').innerText(), /已找回草稿/);
+    await page.locator('#tab-capabilities').click();
+    await page.locator('#capability-search').fill('不存在的技能');
+    assert.equal(await page.locator('.capability').count(), 0);
+    await page.locator('#capability-search').fill('测试技能');
+    assert.equal(await page.locator('.capability').count(), 1);
+    await page.locator('#only-changed').click();
+    assert.equal(await page.locator('.capability').count(), 0);
+    await page.locator('#only-changed').click();
+    assert.equal(await page.locator('.missing').count(), 1);
+    await page.locator('.missing .revert').click();
+    assert.equal(await page.locator('.missing').count(), 0);
+    await page.locator('#history > summary').click();
+    await page.locator('#cancel').click();
+    assert.equal(await page.locator('#persona').inputValue(), beforeHistoryEdits.persona);
+    assert.deepEqual((await service.state()).config, beforeHistoryEdits);
+    checks.push('Reload recovers a private tab draft, filters work, and missing overrides can be cleared without saving');
 
     const receipt = JSON.parse(await fs.readFile(path.join(temporaryDirectory, 'evidence', 'panel-visible.json'), 'utf8'));
     assert.equal(receipt.threadId, binding.threadId);
@@ -277,6 +335,41 @@ async function main() {
     assert.equal((await service.state()).history.some(entry => entry.revision === 2), false);
     assert.equal(configWrites.length, report.configWriteRequests);
     checks.push('Existing page reconnects after restart at the same address and resends visibility without configuration writes');
+    await page.close();
+    await service.close();
+    service = null;
+    const library = { ...binding, kind: 'library', title: '本地预设库', threadId: randomUUID() };
+    const registryDirectory = path.join(temporaryDirectory, 'registry');
+    const managementSecret = secret();
+    service = await createPanelService({ binding: library, managementSecret, registryDirectory,
+      catalog: [{ id: 'app:example', name: 'Example', kind: 'app', available: true, defaultEnabled: true }],
+      dataDirectory: path.join(temporaryDirectory, 'data') });
+    const directory = await openThreadBindings({ directory: registryDirectory, binding: library });
+    await directory.register(binding);
+    const cards = await browser.newPage({ viewport: { width: 320, height: 850 } });
+    cards.on('pageerror', error => pageErrors.push(error.message));
+    await cards.goto(service.origin + '/cards/' + sign(managementSecret, 'directory'));
+    await cards.locator('#cards a').nth(1).waitFor();
+    await cards.locator('#query').fill('本地预设库');
+    assert.equal(await cards.locator('#cards a').count(), 1);
+    await cards.locator('#cards a').click();
+    await cards.locator('#heading').filter({ hasText: '本地预设库' }).waitFor();
+    assert.equal(await cards.locator('#card-content').isVisible(), true);
+    await cards.locator('#tab-capabilities').click();
+    await cards.locator('#category-app').click();
+    assert.equal(await cards.locator('[role="switch"]').isDisabled(), true);
+    assert.match(await cards.locator('#capability-list').innerText(), /缺少工具映射/);
+    checks.push('An app without verified tool bindings cannot claim a per-app switch');
+    await cards.locator('#tab-versions').click();
+    await cards.getByRole('button', { name: '恢复版本 1', exact: true }).click();
+    await cards.getByRole('button', { name: '确认恢复版本 1', exact: true }).waitFor();
+    assert.equal((await service.state()).config.revision, 0);
+    await cards.getByRole('button', { name: '确认恢复版本 1', exact: true }).click();
+    await waitVersion(cards, 1);
+    assert.equal((await service.state()).config.persona, beforeHistoryEdits.persona);
+    assert.deepEqual(await service.store.get({ hostId: binding.hostId, accountScope: binding.accountScope, threadId: binding.threadId }), beforeHistoryEdits);
+    assert.deepEqual(pageErrors, []);
+    checks.push('Private directory filters cards, the library opens expanded, and a shared restore changes only its target');
     report.passed = true;
   } catch (error) {
     report.failure = { message: error.message, stack: error.stack };

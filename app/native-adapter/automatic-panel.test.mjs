@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { setImmediate as immediate } from 'node:timers/promises';
 import { createAutomaticPanel } from './automatic-panel.mjs';
 
-const A = '01a0afe2-8696-7d20-91d0-da753fa10c26';
-const B = '01a0afe2-8696-7d20-91d0-da753fa10c27';
+const A = '11111111-1234-4123-8123-111111111111';
+const B = '22222222-1234-4123-8123-222222222222';
 const token = 'A'.repeat(32);
 const server = {
   name: 'codex_app', pluginId: 'codex-app-tools@openai-bundled', runtimeStatus: 'connected',
@@ -171,6 +171,33 @@ test('native discovery can retry later and arbitrary rejection values remain saf
   assert.equal((await f.panel.mount({ threadId: A })).reason, 'PANEL_REQUEST_FAILED');
   stage = 2;
   assert.equal((await f.panel.mount({ threadId: A })).status, 'queued');
+});
+
+test('a late native tool mounts an observed task once without another user turn or catalog request', async () => {
+  let ready = false;
+  const f = fixture({ call: (method, params) => method === 'mcpServerStatus/list'
+    ? { result: { data: ready ? [server] : [] } } : ack(params.threadId) });
+  assert.equal((await f.panel.mount({ threadId: A })).reason, 'NATIVE_TOOL_UNAVAILABLE');
+  ready = true;
+  await f.panel.refreshCatalog({ threadId: B });
+  assert.equal(f.observations.length, 1);
+  await f.panel.refreshCatalog({ threadId: A });
+  assert.equal(f.observations.at(-1).status, 'queued');
+  await f.panel.refreshCatalog({ threadId: A });
+  assert.equal(f.calls.filter(x => x.method === 'mcpServerStatus/list').length, 4);
+  assert.deepEqual(f.calls.filter(x => x.method === 'mcpServer/tool/call').map(x => x.params.threadId), [A]);
+});
+
+test('a catalog retry respects task switches and cannot revive a closed task', async () => {
+  let ready = false;
+  const f = fixture({ isToolAllowed: () => false, call: () => ({ result: { data: ready ? [server] : [] } }) });
+  for (const threadId of [A, B]) await f.panel.mount({ threadId });
+  ready = true;
+  f.panel.close(B);
+  for (const threadId of [A, B, A]) await f.panel.refreshCatalog({ threadId });
+  assert.equal(f.calls.some(x => x.method === 'mcpServer/tool/call'), false);
+  assert.equal(f.observations.length, 3);
+  assert.equal(f.observations.at(-1).reason, 'TASK_CAPABILITY_DISABLED');
 });
 
 test('observer errors are isolated, registry mismatches and repeated cursor fail closed', async () => {

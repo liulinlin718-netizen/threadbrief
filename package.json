@@ -1,0 +1,30 @@
+{
+  "name": "threadbrief",
+  "version": "0.4.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Local task cards for Codex, with shared presets and per-thread controls",
+  "repository": "github:liulinlin718-netizen/threadbrief",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node app/cli.mjs start",
+    "cards": "node app/cli.mjs cards",
+    "here": "node app/cli.mjs here",
+    "doctor": "node app/cli.mjs doctor",
+    "stop": "node app/cli.mjs stop",
+    "backup": "node scripts/backup.mjs create",
+    "restore": "node scripts/backup.mjs restore",
+    "bench": "node scripts/benchmark.mjs",
+    "screenshots": "node app/scripts/capture-readme.cjs",
+    "test": "node --test --test-concurrency=1 app/tests/*.test.mjs app/native-adapter/*.test.mjs",
+    "test:browser": "node app/tests/verify-browser.cjs",
+    "test:codex": "node app/scripts/verify-codex.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

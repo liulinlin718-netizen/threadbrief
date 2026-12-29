@@ -46,8 +46,8 @@ async function fixture(t) {
   const libDirectory = join(root, 'app', 'lib');
   await mkdir(nativeDirectory, { recursive: true });
   await mkdir(libDirectory, { recursive: true });
-  for (const name of ['proxy.mjs', 'task-scheduler.mjs', 'background-work.mjs', 'framing.mjs', 'request-overlay.mjs', 'receipt-ledger.mjs']) await copyFile(join(originalDirectory, name), join(nativeDirectory, name));
-  for (const name of ['diagnostic-json.mjs', 'store.mjs', 'host-contract.mjs']) await copyFile(join(originalDirectory, '..', 'lib', name), join(libDirectory, name));
+  for (const name of ['proxy.mjs', 'task-scheduler.mjs', 'background-work.mjs', 'framing.mjs', 'request-overlay.mjs', 'turn-context.mjs', 'receipt-ledger.mjs']) await copyFile(join(originalDirectory, name), join(nativeDirectory, name));
+  for (const name of ['diagnostic-json.mjs', 'store.mjs', 'storage-io.mjs', 'profile.mjs', 'shared-history.mjs', 'host-contract.mjs']) await copyFile(join(originalDirectory, '..', 'lib', name), join(libDirectory, name));
   let shim;
   if (process.platform === 'win32') {
     try {

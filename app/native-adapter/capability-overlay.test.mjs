@@ -6,8 +6,8 @@ import path from 'node:path';
 import { ThreadStore } from '../lib/store.mjs';
 import { prepareCapabilityOverlay } from './capability-overlay.mjs';
 
-const scope = { hostId: 'local', accountScope: 'trusted-account', threadId: '01a0af0e-b48d-7842-bbbc-dc205c337556' };
-const sibling = '01a0af0e-b48d-7842-bbbc-dc205c337557';
+const scope = { hostId: 'local', accountScope: 'trusted-account', threadId: '11111111-1234-4123-8123-111111111111' };
+const sibling = '22222222-1234-4123-8123-222222222222';
 const resolve = threadId => threadId === scope.threadId ? scope : null;
 const item = (id, kind, configMapping, extra = {}) => ({ id, kind, configMapping, ...extra });
 const mcp = item('mcp:opaque-hash', 'mcp', { kind: 'mcp-server', serverName: 'fixture' });

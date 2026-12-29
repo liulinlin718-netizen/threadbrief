@@ -115,6 +115,12 @@ function sanitize(value, scope) {
     if (!Array.isArray(value.skillInputIds) || value.skillInputIds.length > 512 || value.skillInputIds.some(id => !text(id) || !id.startsWith('skill:'))) throw new TypeError('Invalid skill input evidence');
     result.skillInputIds = [...new Set(value.skillInputIds)];
   }
+  if (value.usage !== undefined) {
+    const keys = ['inputTokens', 'cachedInputTokens', 'outputTokens'];
+    if (keys.every(key => Number.isSafeInteger(value.usage?.[key]) && value.usage[key] >= 0)) {
+      result.usage = Object.fromEntries(keys.map(key => [key, value.usage[key]]));
+    }
+  }
   return result;
 }
 async function boundedJSON(file) {

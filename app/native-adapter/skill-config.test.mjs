@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createSkillConfigBaseline } from './skill-config.mjs';
 import { prepareCapabilityOverlay } from './capability-overlay.mjs';
 
-const scope = { hostId: 'local', accountScope: 'fixture-account', threadId: '01a0af0e-b48d-7842-bbbc-dc205c337556' };
+const scope = { hostId: 'local', accountScope: 'fixture-account', threadId: '11111111-1234-4123-8123-111111111111' };
 const cwd = 'C:\\fixture';
 const target = 'C:\\skills\\target\\SKILL.md', sibling = 'C:\\skills\\sibling\\SKILL.md';
 const skill = { id: 'skill:target', kind: 'skill', configMapping: { kind: 'skill', path: target, skillName: 'target' } };

@@ -6,8 +6,14 @@
 app/current-thread.json
 app/native-adapter/runtime-config.json
 app/native-adapter/threadbrief-codex.exe
+app/native-adapter/bridge-*.tmp.exe*
+dist/
+**/test-results/
+**/playwright-report/
 app/host-probe/
 *.log
+*.private.json
+*.threadbrief-backup.json
 
 # Credentials and machine-local settings
 .env

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>任务卡片 · ThreadBrief</title>
+  <link rel="stylesheet" href="/assets/panel.css">
+  <script type="module" src="/assets/cards.js"></script>
+</head>
+<body>
+  <main class="panel">
+    <section class="card directory" aria-label="本机任务卡片">
+      <h1>任务卡片</h1>
+      <p class="detail-note">仅列出当前安装已登记的卡片。打开卡片不会修改对话。</p>
+      <div class="filters">
+        <input id="query" type="search" placeholder="搜索名称或线程 ID" aria-label="搜索任务" autocomplete="off">
+        <button type="button" id="refresh">刷新</button>
+      </div>
+      <p role="status" id="result">读取中…</p>
+      <nav id="cards" aria-label="选择任务"></nav>
+    </section>
+  </main>
+</body>
+</html>

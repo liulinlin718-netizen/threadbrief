@@ -1,0 +1,76 @@
+name: ThreadBrief checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: threadbrief-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Compile Windows transport for fixture tests
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $compiler /nologo /target:exe /optimize+ /reference:System.Web.Extensions.dll /out:app\native-adapter\threadbrief-codex.exe app\native-adapter\CliBridge.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge build failed' }
+      - run: npm test
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run test:browser
+
+  package:
+    needs: [test, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run package
+      - name: Verify and run the source archive without npm install
+        working-directory: dist
+        run: |
+          sha256sum -c *.zip.sha256
+          unzip -q *.zip
+          cd threadbrief-*/
+          node app/cli.mjs doctor --json
+          trap 'node app/cli.mjs stop --json' EXIT
+          node app/cli.mjs start --port 0 --json > /dev/null
+          node app/cli.mjs doctor --json | grep '"panel":"running"'

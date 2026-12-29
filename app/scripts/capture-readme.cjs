@@ -52,13 +52,13 @@ async function main() {
       await version(revision);
     };
     const nameVersion = async (revision, name) => {
-      if (!await page.locator('#history').evaluate(node => node.open)) await page.locator('#history > summary').click();
+      await page.locator('#tab-versions').click();
       await page.getByRole('button', { name: `管理版本 ${revision}`, exact: true }).click();
       await page.getByRole('button', { name: `重命名版本 ${revision}`, exact: true }).click();
       await page.getByRole('textbox', { name: `版本 ${revision} 的名称`, exact: true }).fill(name);
       await page.getByRole('button', { name: `保存版本 ${revision} 名称`, exact: true }).click();
       await page.locator(`.history-item[data-revision="${revision}"] .history-label`).filter({ hasText: name }).waitFor();
-      await page.locator('#history > summary').click();
+      await page.locator('#tab-profile').click();
     };
     await save('担任技术写作伙伴，使用清晰、简洁的中文。', '为一个开源项目编写使用说明，面向初次使用者。', 1);
     await nameVersion(1, '技术写作');
@@ -79,13 +79,13 @@ async function main() {
     assert.match(await page.locator('#save-status').innerText(), /未接通/);
     await shot('card-capabilities.png');
     await page.locator('#tab-profile').click();
-    await page.locator('#history > summary').click();
+    await page.locator('#tab-versions').click();
     await page.getByRole('button', { name: '管理版本 2', exact: true }).click();
     await shot('card-history.png');
     assert.equal((await service.state()).history.length, 3);
     assert.deepEqual(pageErrors, []);
     const hashes = {};
-    for (const rel of ['public/index.html', 'public/panel.js', 'public/panel.css']) {
+    for (const rel of ['public/index.html', 'public/panel.js', 'public/panel.css', 'public/capabilities.js', 'public/history.js', 'public/drafts.js']) {
       hashes[rel] = createHash('sha256').update(await fs.readFile(path.join(app, rel))).digest('hex');
     }
     await fs.writeFile(path.join(output, 'capture.json'), JSON.stringify({

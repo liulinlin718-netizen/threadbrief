@@ -77,10 +77,10 @@ async function fixture(t, { gateway = false } = {}) {
   const libDirectory = join(root, 'app', 'lib');
   await mkdir(nativeDirectory, { recursive: true });
   await mkdir(libDirectory, { recursive: true });
-  for (const name of ['proxy.mjs', 'task-scheduler.mjs', 'background-work.mjs', 'framing.mjs', 'request-overlay.mjs', 'receipt-ledger.mjs', 'internal-rpc.mjs', 'automatic-panel.mjs', 'capability-catalog.mjs', 'capability-overlay.mjs', 'skill-config.mjs', 'skill-turn.mjs', 'mcp-launch-overlay.mjs', 'mcp-policy.mjs', 'app-tool-mapping.mjs']) {
+  for (const name of ['proxy.mjs', 'task-scheduler.mjs', 'background-work.mjs', 'framing.mjs', 'request-overlay.mjs', 'turn-context.mjs', 'receipt-ledger.mjs', 'internal-rpc.mjs', 'automatic-panel.mjs', 'capability-catalog.mjs', 'capability-overlay.mjs', 'skill-config.mjs', 'skill-turn.mjs', 'mcp-launch-overlay.mjs', 'mcp-policy.mjs', 'app-tool-mapping.mjs']) {
     await copyFile(join(originalDirectory, name), join(nativeDirectory, name));
   }
-  for (const name of ['diagnostic-json.mjs', 'store.mjs', 'host-contract.mjs', 'thread-bindings.mjs', 'native-evidence.mjs']) {
+  for (const name of ['diagnostic-json.mjs', 'store.mjs', 'storage-io.mjs', 'profile.mjs', 'shared-history.mjs', 'host-contract.mjs', 'thread-bindings.mjs', 'native-evidence.mjs']) {
     await copyFile(join(originalDirectory, '..', 'lib', name), join(libDirectory, name));
   }
   const bindingPath = join(root, 'binding.json');
@@ -362,6 +362,33 @@ test('the actual proxy adds a selected skill only to its task and stops adding i
   assert.deepEqual(after.params.input, turn(12).params.input);
   assert.equal(after.params.additionalContext.threadbrief.value, sent.params.additionalContext.threadbrief.value, 'A capability change rewrote stable persona context');
   assert.equal((await f.rawFrames()).some(frame => ['thread/unsubscribe', 'skills/config/write'].includes(frame.value.method)), false);
+  await f.finish();
+});
+
+test('the proxy preserves accepted host fragments across omissions and respects explicit clear, per task', async t => {
+  const f = await fixture(t);
+  const host = { kind: 'application', value: 'Client workspace context' };
+  const turn = (id, threadId, extra = {}) => ({ id, method: 'turn/start', params: {
+    threadId, input: [{ type: 'text', text: 'Fixture' }], ...extra,
+  } });
+  const received = async id => (await f.rawFrames()).find(frame => frame.value.id === id).value.params;
+  const initial = await f.send(turn(20, A, { additionalContext: { host } }));
+  await f.mounted(A);
+  assert.equal((await f.rawFrames()).find(frame => frame.value.id === 20).raw, initial);
+  for (const threadId of [A, B]) await f.store.save(scope(threadId), {
+    expectedRevision: 0, persona: 'Fixture persona', background: '', overrides: {},
+  });
+  await f.send(turn(21, A));
+  const context = (await received(21)).additionalContext;
+  assert.deepEqual(context.host, host);
+  assert.equal(context.threadbrief.kind, 'untrusted');
+  await f.send(turn(22, B));
+  assert.deepEqual(Object.keys((await received(22)).additionalContext), ['threadbrief']);
+  await f.send(turn(23, A, { additionalContext: {} }));
+  await until(async () => (await f.readEvidence(A))?.evidence.profileStatus === 'accepted', 'Expected profile acceptance');
+  assert.deepEqual((await received(23)).additionalContext, { threadbrief: context.threadbrief });
+  await f.send(turn(24, A));
+  assert.deepEqual((await received(24)).additionalContext, { threadbrief: context.threadbrief });
   await f.finish();
 });
 

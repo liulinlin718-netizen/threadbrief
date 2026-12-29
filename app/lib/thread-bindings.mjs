@@ -1,9 +1,12 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, writeFile, link, unlink, rename } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, link, unlink, rename, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOKEN = /^[A-Za-z0-9_-]{32}$/;
+export function isThreadId(value) {
+  return typeof value === 'string' && UUID.test(value) && value !== '00000000-0000-0000-0000-000000000000';
+}
 const same = (a, b) => typeof a === 'string' && typeof b === 'string'
   && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 function authorityValue(value) {
@@ -55,7 +58,7 @@ export async function openThreadBindings({ directory, binding }) {
     } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   }
   async function register({ threadId, title }, { token } = {}) {
-    if (typeof threadId !== 'string' || !UUID.test(threadId)) throw new TypeError('A real thread UUID is required');
+    if (!isThreadId(threadId)) throw new TypeError('A real thread UUID is required');
     if (token !== undefined && !TOKEN.test(token)) throw new TypeError('Invalid local panel token');
     if (title !== undefined && (typeof title !== 'string' || title.length > 500 || /[\u0000-\u001f\u007f]/u.test(title))) throw new TypeError('Invalid task title');
     const requested = token === undefined ? null : await lookup(token);
@@ -74,5 +77,26 @@ export async function openThreadBindings({ directory, binding }) {
     if (registered.threadId !== threadId) throw new TypeError('Panel token already belongs to another task');
     return registered;
   }
-  return { register, lookup, directory: root };
+  // Only the dedicated launcher can enumerate this installation's signed
+  // entries. Never infer a title from chat previews or inspect host history.
+  async function list() {
+    const names = await readdir(path.join(root, 'threads'));
+    const records = [];
+    let skipped = 0;
+    for (const name of names) {
+      if (!name.endsWith('.json') || !isThreadId(name.slice(0, -5))) continue;
+      try {
+        const file = path.join(root, 'threads', name);
+        const index = await decode(file);
+        if (!validRecord(index) || index.threadId !== name.slice(0, -5)) throw new Error('Invalid task index');
+        const record = await lookup(index.token);
+        if (record?.threadId !== index.threadId) throw new Error('Mismatched panel record');
+        const created = (await stat(file)).mtimeMs;
+        records.push({ threadId: index.threadId, title: record.title, token: index.token, created });
+      } catch { skipped++; }
+    }
+    records.sort((a, b) => b.created - a.created);
+    return { records, skipped };
+  }
+  return { register, lookup, list, directory: root };
 }

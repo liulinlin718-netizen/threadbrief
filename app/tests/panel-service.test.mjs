@@ -7,9 +7,9 @@ import { request as httpRequest } from 'node:http';
 import { createPanelService } from '../lib/panel-service.mjs';
 
 const binding = { threadId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', hostId: 'local-test', accountScope: 'test-only', title: '测试任务' };
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'threadbrief-api-'));
-  const app = await createPanelService({ binding, dataDirectory: path.join(directory, 'data') });
+  const app = await createPanelService({ binding, dataDirectory: path.join(directory, 'data'), ...options });
   t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
   return { ...app, directory };
 }
@@ -45,6 +45,62 @@ test('save, stale-tab conflict and rollback are scoped and durable', async t => 
   assert.equal(restored.config.persona, '');
   assert.equal(restored.config.revision, 2);
 });
+test('compact polling and commits skip shared history and never expose internal capability mappings', async t => {
+  const app = await fixture(t, { catalog: [{
+    id: 'app:a', kind: 'app', name: 'Example', available: true,
+    configMapping: { path: 'private-config-mapping' }, toolBindings: [{ name: 'private-tool-name' }],
+  }] });
+  let reads = 0;
+  app.store.sharedVersionHistory = async () => { reads++; throw new Error('history unavailable'); };
+  const first = await (await fetch(app.url + '/api/state?view=compact')).json();
+  assert.ok(!('history' in first));
+  assert.equal(first.catalog[0].mapped, true);
+  assert.doesNotMatch(JSON.stringify(first), /configMapping|toolBindings|private-tool-name|private-config-mapping/);
+  const saved = await send(app, '/api/config?view=compact', {
+    expectedRevision: 0, persona: 'This task', background: '', overrides: {},
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).config.revision, 1);
+  assert.equal(reads, 0);
+  assert.equal((await app.state()).historyUnavailable, true);
+  assert.equal(reads, 1);
+});
+
+test('paging uses stable version numbers, search includes labels, and preview cannot modify the task', async t => {
+  const app = await fixture(t);
+  const get = async suffix => {
+    const response = await fetch(app.url + '/api/history' + suffix);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  for (let i = 0; i < 5; i++) await app.store.save(app.scope, {
+    expectedRevision: i, persona: 'Persona ' + (i + 1), background: '', overrides: {},
+  });
+  const first = await get('?limit=2');
+  assert.deepEqual(first.history.map(item => item.revision), [5, 4]);
+  assert.equal(first.nextBefore, 4);
+  assert.equal(first.total, 5);
+  const next = await get('?limit=2&before=' + first.nextBefore);
+  assert.deepEqual(next.history.map(item => item.revision), [3, 2]);
+  const last = await get('?limit=2&before=' + next.nextBefore);
+  assert.equal(last.nextBefore, null);
+  assert.equal(last.history.length, 1);
+  await app.store.renameSharedVersion(app.scope, {
+    expectedRevision: 5, expectedHistoryRevision: 0, targetRevision: 2, name: 'Audit 审阅',
+  });
+  for (const query of ['audit', '审阅', 'V2']) {
+    const result = await get('?limit=2&q=' + encodeURIComponent(query));
+    assert.deepEqual(result.history.map(item => item.revision), [2]);
+  }
+  const before = await app.state();
+  assert.deepEqual(await get('/2'), { persona: 'Persona 2', background: '', overrides: {} });
+  assert.deepEqual(await app.state(), before);
+  for (const q of ['limit=0', 'limit=101', 'limit=1&before=-1', 'limit=1&q=' + 'a'.repeat(161)]) {
+    assert.equal((await fetch(app.url + '/api/history?' + q)).status, 400);
+  }
+  assert.equal((await fetch(app.url + '/api/history/999')).status, 404);
+});
+
 test('cross-site mutation, invalid token, traversal and forged host are rejected', async t => {
   const app = await fixture(t);
   const body = { expectedRevision: 0, persona: 'bad', background: '', overrides: {} };

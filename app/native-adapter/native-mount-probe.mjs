@@ -30,23 +30,28 @@ export async function probeNativeMount({ rpc, config, runId, automaticPanel }) {
     throw Object.assign(new Error('Probe catalog pagination limit'), { code: 'CATALOG_LIMIT' });
   };
   try {
+    const expectedHome = path.join(config.evidenceDirectory, 'package-diagnostic', 'codex-home');
+    if (path.resolve(process.env.CODEX_HOME || '.') !== path.resolve(expectedHome)) {
+      throw Object.assign(new Error('Expected an isolated diagnostic home'), { code: 'FIXTURE_SCOPE' });
+    }
     await save();
     report.globalCatalog = await catalog();
-    const native = report.globalCatalog.find(server => server.panelTool && (server.name === 'codex_app' || server.pluginId?.startsWith('codex-app-tools@')));
-    if (!native) {
-      report.status = 'native-panel-tool-not-in-global-catalog';
-      return;
-    }
     // Durable fixture history exists only in the isolated diagnostic CODEX_HOME.
     // The native UI must be able to read it; no user-owned task is changed.
     const started = result(await rpc.call('thread/start', { ephemeral: false, cwd: path.dirname(config.currentThreadBinding), sandbox: 'read-only', approvalPolicy: 'never' }));
     ownThreadId = started.thread.id;
     report.threadId = ownThreadId;
     report.ephemeral = started.thread.ephemeral;
-    report.threadCatalog = await catalog(ownThreadId);
-    report.status = report.threadCatalog.some(server => server.name === native.name && server.panelTool)
-      ? 'native-panel-tool-discovered-for-fixture' : 'native-panel-tool-not-in-thread-catalog';
-    if (report.status !== 'native-panel-tool-discovered-for-fixture') return;
+    let native;
+    for (let attempt = 1; attempt <= 12; attempt++) {
+      report.catalogAttempts = attempt;
+      report.threadCatalog = await catalog(ownThreadId);
+      native = report.threadCatalog.find(server => server.panelTool && server.name === 'codex_app'
+        && server.pluginId === 'codex-app-tools@openai-bundled' && server.runtimeStatus === 'connected');
+      if (native) break;
+      if (attempt < 12) await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    if (!native) { report.status = 'native-panel-tool-not-in-thread-catalog'; return; }
     // A single fixed user fixture item lets native readThread hydrate its task.
     // This is explicit test data, never an injected instruction in a real task.
     result(await rpc.call('thread/inject_items', { threadId: ownThreadId, items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ThreadBrief isolated panel fixture. No model turn is requested.' }] }] }));
@@ -67,7 +72,6 @@ export async function probeNativeMount({ rpc, config, runId, automaticPanel }) {
     const registry = await openThreadBindings({ directory: panel.registryDirectory, binding });
     const record = await registry.register({ threadId: ownThreadId, title: 'ThreadBrief native mount fixture' });
     const url = `${origin}/panel/${record.token}`;
-    report.panelUrl = url;
     const automatic = automaticPanel ? await automaticPanel.mount({ threadId: ownThreadId, title: 'ThreadBrief native mount fixture' }) : null;
     report.automaticModuleUsed = Boolean(automaticPanel);
     if (automatic) report.automaticOutcome = automatic;
@@ -78,7 +82,7 @@ export async function probeNativeMount({ rpc, config, runId, automaticPanel }) {
     }));
     report.toolIsError = called.isError === true;
     // This one known local UI call returns panel status, not user/auth content.
-    report.panelResult = called.structuredContent ?? called.content.filter(item => item.type === 'text').map(item => item.text.slice(0, 2000));
+    report.panelAccepted = automatic?.accepted === true;
     const after = result(await rpc.call('thread/read', { threadId: ownThreadId, includeTurns: true }));
     report.historyAfter = historyHash(after);
     report.historyUnchanged = report.historyBefore === report.historyAfter;
@@ -91,7 +95,6 @@ export async function probeNativeMount({ rpc, config, runId, automaticPanel }) {
         arguments: { threadId: ownThreadId }, _meta: { thread_id: ownThreadId, threadId: ownThreadId },
       }));
       report.fixtureNavigationIsError = navigation.isError === true;
-      report.fixtureNavigationResult = navigation.structuredContent ?? navigation.content.filter(item => item.type === 'text').map(item => item.text.slice(0, 1000));
       for (let attempt = 0; attempt < 12; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 500));
         const state = await (await fetch(`${url}/api/state`, { headers: { 'X-ThreadBrief-Token': record.token } })).json();

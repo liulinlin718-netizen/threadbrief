@@ -28,20 +28,49 @@ function Get-CodexProcessState([string]$ExecutablePath) {
 }
 
 $runtimeFile = Join-Path $adapterRoot 'runtime-config.json'
-if (-not (Test-Path -LiteralPath $runtimeFile -PathType Leaf)) { throw 'Run Configure-ThreadBrief.ps1 with a real task UUID, host and account scope first.' }
+if (-not (Test-Path -LiteralPath $runtimeFile -PathType Leaf)) { throw 'Run Configure-ThreadBrief.ps1 first or use Start-Panel.cmd to open the local library.' }
 $config = Get-Content -LiteralPath $runtimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $PackageChild -and -not $ValidateOnly -and (
+  -not (Test-Path -LiteralPath $config.desktopExecutable -PathType Leaf) -or
+  -not (Test-Path -LiteralPath $config.realCodexExecutable -PathType Leaf) -or
+  -not (Test-Path -LiteralPath $config.nodeExecutable -PathType Leaf) -or
+  -not (Test-Path -LiteralPath $bridgeExecutable -PathType Leaf) -or
+  -not $config.bridgeSha256 -or
+  $config.currentThreadBinding -ne (Join-Path $PSScriptRoot 'current-thread.json'))) {
+  & (Join-Path $PSScriptRoot 'Configure-ThreadBrief.ps1') -Repair | Out-Null
+  $config = Get-Content -LiteralPath $runtimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
+}
 $appExecutable = $config.desktopExecutable
 $dependencies = @($appExecutable, $bridgeExecutable, $config.nodeExecutable, $config.realCodexExecutable,
-  $config.currentThreadBinding, (Join-Path $PSScriptRoot 'Start-Panel.ps1'), (Join-Path $PSScriptRoot 'server.mjs'), (Join-Path $PSScriptRoot 'lib\diagnostic-json.mjs'))
+  $config.currentThreadBinding, (Join-Path $PSScriptRoot 'Start-Panel.ps1'), (Join-Path $PSScriptRoot 'server.mjs'), (Join-Path $PSScriptRoot 'lib\diagnostic-json.mjs'),
+  (Join-Path $PSScriptRoot 'cli.mjs'), (Join-Path $PSScriptRoot 'lib\runtime.mjs'), (Join-Path $adapterRoot 'verified-cli.json'))
 foreach ($relative in @('proxy.mjs', 'task-scheduler.mjs', 'background-work.mjs', 'automatic-panel.mjs', 'capability-catalog.mjs', 'app-tool-mapping.mjs',
   'skill-turn.mjs', 'tool-policy-registration.mjs', 'tool-policy-hook.mjs', 'hook-scope.mjs', 'prompt-scope.mjs', 'child-profile-hook.mjs',
-  'mcp-launch-overlay.mjs', 'mcp-gateway.mjs')) { $dependencies += Join-Path $adapterRoot $relative }
+  'mcp-launch-overlay.mjs', 'mcp-gateway.mjs', 'turn-context.mjs', 'mcp-policy.mjs', 'request-overlay.mjs', 'capability-overlay.mjs',
+  'skill-config.mjs', 'internal-rpc.mjs', 'receipt-ledger.mjs')) { $dependencies += Join-Path $adapterRoot $relative }
+foreach ($relative in @('storage-io.mjs', 'profile.mjs', 'store.mjs', 'shared-history.mjs', 'version.mjs', 'native-evidence.mjs', 'thread-bindings.mjs', 'panel-service.mjs', 'host-contract.mjs')) {
+  $dependencies += Join-Path (Join-Path $PSScriptRoot 'lib') $relative
+}
+foreach ($relative in @('index.html', 'cards.html', 'cards.js', 'panel.js', 'panel.css', 'capabilities.js', 'drafts.js', 'history.js')) {
+  $dependencies += Join-Path (Join-Path $PSScriptRoot 'public') $relative
+}
 foreach ($dependency in $dependencies) {
   if (-not $dependency -or -not (Test-Path -LiteralPath $dependency -PathType Leaf)) { throw "Missing ThreadBrief dependency: $dependency" }
 }
 $actualHash = (Get-FileHash -LiteralPath $config.realCodexExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($config.realCodexSha256 -notmatch '^[0-9a-fA-F]{64}$' -or $actualHash -ne $config.realCodexSha256.ToLowerInvariant()) {
+$verified = Get-Content -LiteralPath (Join-Path $adapterRoot 'verified-cli.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($actualHash -notin @($verified | ForEach-Object { $_.sha256 }) -or $config.realCodexSha256 -notmatch '^[0-9a-fA-F]{64}$' -or $actualHash -ne $config.realCodexSha256.ToLowerInvariant()) {
   throw 'Codex binary changed. Revalidate the adapter before launching ThreadBrief.'
+}
+if (-not $config.bridgeSha256 -or $config.bridgeSha256 -ne (Get-FileHash -LiteralPath $bridgeExecutable -Algorithm SHA256).Hash) {
+  throw 'Bridge binary changed. Run Configure-ThreadBrief.ps1 -Repair before launching ThreadBrief.'
+}
+if ($config.currentThreadBinding -ne (Join-Path $PSScriptRoot 'current-thread.json') -or
+  $config.dataDirectory -ne (Join-Path $PSScriptRoot 'data') -or
+  $config.evidenceDirectory -ne (Join-Path $adapterRoot '.runtime') -or
+  $config.nativeEvidenceDirectory -ne (Join-Path $PSScriptRoot '.runtime\native-evidence') -or
+  $config.panelMetadataFile -ne (Join-Path $PSScriptRoot '.runtime\server.json')) {
+  throw 'This installation moved. Run Configure-ThreadBrief.ps1 -Repair.'
 }
 $nodeVersion = [string](& $config.nodeExecutable --version)
 if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v(\d+)\.' -or [int]$Matches[1] -lt 22) { throw 'Node.js 22 or newer is required.' }

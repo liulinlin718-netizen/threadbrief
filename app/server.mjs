@@ -1,41 +1,51 @@
-import { readFile, mkdir, writeFile, rename, unlink } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPanelService } from './lib/panel-service.mjs';
+import { durableWrite } from './lib/storage-io.mjs';
+import { ensureBinding, parsePort, readJSON, runtimePaths, secret, selectRegistry, validateBinding } from './lib/runtime.mjs';
+import { version } from './lib/version.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const paths = runtimePaths(root);
 const args = process.argv.slice(2);
 const flag = name => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1]; };
-const bindingPath = flag('--binding');
-if (!bindingPath) throw new Error('Usage: node server.mjs --binding <thread-binding.json> [--port 6300]');
-const binding = JSON.parse(await readFile(path.resolve(bindingPath), 'utf8'));
-const runtimeDirectory = path.join(root, '.runtime');
-await mkdir(runtimeDirectory, { recursive: true });
-let panelToken;
-try {
-  const previous = JSON.parse(await readFile(path.join(runtimeDirectory, 'server.json'), 'utf8'));
-  const previousUrl = new URL(previous?.url);
-  if (previous.threadId === binding.threadId && previous.hostId === binding.hostId && previous.accountScope === binding.accountScope && previousUrl.hostname === '127.0.0.1' && /^\/panel\/[A-Za-z0-9_-]{32}$/.test(previousUrl.pathname)) panelToken = previousUrl.pathname.split('/')[2];
-} catch (error) {
-  // This is disposable service metadata. Durable card tokens are also kept in
-  // the task registry; a truncated cache must not prevent service recovery.
-  if (error.code !== 'ENOENT' && error.code !== 'ERR_INVALID_URL' && !(error instanceof SyntaxError)) throw error;
-}
-// Runtime evidence from the connected Codex adapter is authoritative. A
-// persisted host-probe snapshot is diagnostic material and must never seed a
-// newly opened task with an outdated capability directory.
-const catalog = [];
-const registryDirectory = path.resolve(flag('--registry') || path.join(runtimeDirectory, 'thread-bindings'));
+const binding = flag('--binding')
+  ? validateBinding(await readJSON(path.resolve(flag('--binding')))) : await ensureBinding(paths.bindingFile);
+await mkdir(paths.runtime, { recursive: true, mode: 0o700 });
+
+// Tokens are recovered only from the authenticated registry. Never trust a
+// URL in a stale metadata file when creating a new listener.
+const registryDirectory = flag('--registry') ? path.resolve(flag('--registry')) : await selectRegistry(paths.registryDirectory, binding);
 const nativeEvidenceDirectory = flag('--native-evidence') ? path.resolve(flag('--native-evidence')) : undefined;
 const bridgeDirectory = flag('--bridge-directory') ? path.resolve(flag('--bridge-directory')) : undefined;
 if (Boolean(nativeEvidenceDirectory) !== Boolean(bridgeDirectory)) throw new TypeError('--native-evidence and --bridge-directory must be provided together');
-const service = await createPanelService({ binding, dataDirectory: path.join(root, 'data'), evidenceDirectory: runtimeDirectory, registryDirectory, nativeEvidenceDirectory, bridgeDirectory, port: Number(flag('--port') || 6300), catalog, panelToken });
-const metadataFile = path.join(runtimeDirectory, 'server.json');
-const temporary = `${metadataFile}.${randomUUID()}.tmp`;
+const managementSecret = secret();
+const options = {
+  binding, dataDirectory: path.join(root, 'data'), evidenceDirectory: paths.runtime, registryDirectory, managementSecret,
+  nativeEvidenceDirectory, bridgeDirectory, port: parsePort(flag('--port')),
+};
+let service;
 try {
-  await writeFile(temporary, JSON.stringify({ pid: process.pid, url: service.url, registryDirectory, nativeEvidenceDirectory, bridgeDirectory, threadId: binding.threadId, hostId: binding.hostId, accountScope: binding.accountScope, startedAt: new Date().toISOString() }, null, 2), { flag: 'wx' });
-  await rename(temporary, metadataFile);
-} finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
-console.log(JSON.stringify({ service: 'ThreadBrief', url: service.url, threadId: binding.threadId }));
-for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => { await service.close(); process.exit(0); });
+  service = await createPanelService(options).catch(error => {
+    if (error.code !== 'EADDRINUSE' || !args.includes('--fallback-port')) throw error;
+    return createPanelService({ ...options, port: 0 });
+  });
+  const metadata = {
+    version, pid: process.pid, url: service.url, secret: managementSecret, registryDirectory,
+    ...(nativeEvidenceDirectory && { nativeEvidenceDirectory, bridgeDirectory }), kind: binding.kind || 'thread',
+    threadId: binding.threadId, hostId: binding.hostId, accountScope: binding.accountScope, startedAt: new Date().toISOString(),
+  };
+  await durableWrite(paths.metadataFile, metadata);
+  if (process.send) {
+    process.send({ ready: true });
+    process.disconnect();
+  } else console.log(JSON.stringify({ service: 'ThreadBrief', url: service.url, threadId: binding.threadId }));
+  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => service.close());
+} catch (error) {
+  if (service) await service.close();
+  if (!process.send) throw error;
+  process.send({ error: error.message, code: error.code });
+  process.disconnect();
+  process.exitCode = 1;
+}

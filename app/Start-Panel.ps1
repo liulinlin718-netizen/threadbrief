@@ -1,48 +1,35 @@
-param([int]$Port = 6300, [string]$NodeExecutable)
-# Keep this launcher ASCII: Windows PowerShell 5.1 reads BOM-less files as ANSI.
+[CmdletBinding()]
+param([string]$NodeExecutable, [ValidateRange(0,65535)][int]$Port, [string]$ThreadId)
+# ASCII only for Windows PowerShell 5.1. Pass literal argv, including paths with spaces.
 $ErrorActionPreference = 'Stop'
-$panelRoot = $PSScriptRoot
-$runtimeDir = Join-Path $panelRoot '.runtime'
-New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
-$runtimeConfig = Join-Path $panelRoot 'native-adapter\runtime-config.json'
-if (-not $NodeExecutable -and (Test-Path -LiteralPath $runtimeConfig)) {
-  $NodeExecutable = (Get-Content -LiteralPath $runtimeConfig -Raw -Encoding UTF8 | ConvertFrom-Json).nodeExecutable
-}
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 if (-not $NodeExecutable) {
-  $nodeCommand = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
-  if ($nodeCommand) { $NodeExecutable = $nodeCommand.Source }
-}
-if (-not $NodeExecutable -or -not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf)) { throw 'Node.js 22 or newer is required. Install it on PATH or pass -NodeExecutable.' }
-$nodePath = (Resolve-Path -LiteralPath $NodeExecutable).Path
-$nodeVersion = [string](& $nodePath --version)
-if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v(\d+)\.' -or [int]$Matches[1] -lt 22) { throw 'Node.js 22 or newer is required.' }
-$serverScript = Join-Path $panelRoot 'server.mjs'
-$bindingFile = Join-Path $panelRoot 'current-thread.json'
-if (-not (Test-Path -LiteralPath $bindingFile -PathType Leaf)) { throw 'Run Configure-ThreadBrief.ps1 with a real task UUID, host and account scope first.' }
-$metadataFile = Join-Path $runtimeDir 'server.json'
-if (Test-Path -LiteralPath $metadataFile) {
-  try {
-    $metadata = Get-Content -LiteralPath $metadataFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    $origin = ([uri]$metadata.url).GetLeftPart([System.UriPartial]::Authority)
-    $health = Invoke-RestMethod -Uri ($origin + '/health') -TimeoutSec 2
-    if ($health.service -eq 'ThreadBrief') {
-      Write-Output $metadata.url
-      exit 0
-    }
-  } catch { }
-}
-$arguments = @('"' + $serverScript + '"', '--binding', '"' + $bindingFile + '"', '--port', $Port, '--native-evidence', '"' + (Join-Path $runtimeDir 'native-evidence') + '"', '--bridge-directory', '"' + (Join-Path $panelRoot 'native-adapter\.runtime') + '"')
-$launchedPanel = Start-Process -FilePath $nodePath -ArgumentList $arguments -WorkingDirectory $panelRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $runtimeDir 'server.stdout.log') -RedirectStandardError (Join-Path $runtimeDir 'server.stderr.log') -PassThru
-for ($attempt = 0; $attempt -lt 30; $attempt++) {
-  Start-Sleep -Milliseconds 100
-  if (Test-Path -LiteralPath $metadataFile) {
-    try {
-      $metadata = Get-Content -LiteralPath $metadataFile -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($metadata.pid -ne $launchedPanel.Id) { continue }
-      $origin = ([uri]$metadata.url).GetLeftPart([System.UriPartial]::Authority)
-      $health = Invoke-RestMethod -Uri ($origin + '/health') -TimeoutSec 1
-      if ($health.service -eq 'ThreadBrief') { Write-Output $metadata.url; exit 0 }
-    } catch { }
+  foreach ($candidate in @(Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    $nodeVersion = [string](& $candidate.Source --version)
+    if ($LASTEXITCODE -eq 0 -and $nodeVersion -match '^v(\d+)\.' -and [int]$Matches[1] -ge 22) { $NodeExecutable = $candidate.Source; break }
   }
 }
-throw 'Panel startup failed. See .runtime/server.stderr.log. If the port is occupied, use -Port 6301.'
+if (-not $NodeExecutable -or -not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf)) {
+  throw 'Install Node.js 22 or newer on PATH, or pass -NodeExecutable.'
+}
+# Do not leak an inherited PowerShell stdout pipe into the long-lived server.
+# Start-Process without redirected handles detaches the launcher on Windows.
+# A private one-use receipt returns the URL, including for non-primary tasks.
+$nonce = [guid]::NewGuid().ToString('N')
+$receipt = Join-Path $PSScriptRoot ".runtime\launch-$nonce.json"
+$arguments = @(('"' + (Join-Path $PSScriptRoot 'cli.mjs') + '"'), 'start', '--receipt', $nonce)
+if ($PSBoundParameters.ContainsKey('Port')) { $arguments += @('--port', [string]$Port) }
+if ($ThreadId -and $ThreadId -notmatch '^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$') { throw 'Invalid thread UUID.' }
+if ($ThreadId) { $arguments += @('--thread', $ThreadId) }
+try {
+  $launcher = Start-Process -FilePath $NodeExecutable -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
+  if (-not $launcher.WaitForExit(40000)) { throw 'ThreadBrief startup timed out. Run node app/cli.mjs doctor.' }
+  if (-not (Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'ThreadBrief could not start. Check Node.js 22+ and run node app/cli.mjs start --no-open for details.' }
+  $result = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($result.error) { throw $result.error }
+  if ($result.url -notmatch '^http://127\.0\.0\.1:\d{1,5}/panel/[A-Za-z0-9_-]{32}$') { throw 'Invalid ThreadBrief launch receipt.' }
+  Write-Output $result.url
+} finally {
+  if (Test-Path -LiteralPath $receipt -PathType Leaf) { Remove-Item -LiteralPath $receipt -Force }
+  if ($launcher) { $launcher.Dispose() }
+}

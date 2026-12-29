@@ -2,12 +2,17 @@
 param([string]$NodeExecutable, [string]$CodexExecutable, [string]$DesktopExecutable, [switch]$ValidateOnly)
 # ASCII source; generated JSON is UTF-8 without a BOM for Node and PS 5.1.
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 $adapterRoot = $PSScriptRoot
 $appRoot = Split-Path -Parent $adapterRoot
-$expectedHash = 'BC45017E8239DC150258F69309CED9DF6BBCDF5B8E4F346DECF780AC0999E226'
+$verified = @(Get-Content -LiteralPath (Join-Path $adapterRoot 'verified-cli.json') -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ })
+$approvedHashes = @($verified | ForEach-Object { $_.sha256 })
+if (-not $approvedHashes.Count -or @($approvedHashes | Where-Object { $_ -notmatch '^[a-f0-9]{64}$' }).Count) { throw 'Invalid CLI compatibility manifest.' }
 if (-not $NodeExecutable) {
-  $nodeCommand = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
-  if ($nodeCommand) { $NodeExecutable = $nodeCommand.Source }
+  foreach ($candidate in @(Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    $nodeVersion = [string](& $candidate.Source --version)
+    if ($LASTEXITCODE -eq 0 -and $nodeVersion -match '^v(\d+)\.' -and [int]$Matches[1] -ge 22) { $NodeExecutable = $candidate.Source; break }
+  }
 }
 if (-not $NodeExecutable -or -not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf)) { throw 'Install Node.js 22 or newer on PATH, or pass -NodeExecutable.' }
 $NodeExecutable = (Resolve-Path -LiteralPath $NodeExecutable).Path
@@ -18,16 +23,23 @@ if (-not $CodexExecutable) {
   $cliRoot = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
   $candidates = @(Get-ChildItem -LiteralPath $cliRoot -Directory -ErrorAction SilentlyContinue |
     ForEach-Object { Join-Path $_.FullName 'codex.exe' })
-  $cliCommand = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue
-  if ($cliCommand) { $candidates += $cliCommand.Source }
+  $candidates += @(Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+  $found = @{}
   foreach ($candidate in @($candidates | Select-Object -Unique)) {
-    if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -eq $expectedHash) { $CodexExecutable = $candidate; break }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+      $hash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
+      if (-not $found.ContainsKey($hash)) { $found[$hash] = $candidate }
+      if ($hash -eq $approvedHashes[0]) { break }
+    }
+  }
+  foreach ($expected in $approvedHashes) {
+    if ($found.ContainsKey($expected)) { $CodexExecutable = $found[$expected]; break }
   }
 }
-if (-not $CodexExecutable -or -not (Test-Path -LiteralPath $CodexExecutable -PathType Leaf)) { throw 'The verified Codex CLI was not found. Pass -CodexExecutable for version 0.146.0-alpha.9.2; other builds require adapter revalidation.' }
+if (-not $CodexExecutable -or -not (Test-Path -LiteralPath $CodexExecutable -PathType Leaf)) { throw 'A verified Codex CLI was not found. Check verified-cli.json or use Start-Panel.cmd for the local preset library.' }
 $CodexExecutable = (Resolve-Path -LiteralPath $CodexExecutable).Path
 $actualHash = (Get-FileHash -LiteralPath $CodexExecutable -Algorithm SHA256).Hash
-if ($actualHash -ne $expectedHash) { throw 'Codex binary is unverified. Revalidate this adapter before using a different CLI build.' }
+if ($actualHash -notin $approvedHashes) { throw 'Codex binary is unverified. Revalidate this adapter before using a different CLI build.' }
 
 Import-Module (Join-Path $PSHOME 'Modules\Appx\Appx.psd1') -ErrorAction Stop
 $packages = @(Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending)
@@ -60,6 +72,7 @@ $settings = [ordered]@{
   nodeExecutable = $NodeExecutable
   realCodexExecutable = $CodexExecutable
   realCodexSha256 = $actualHash.ToLowerInvariant()
+  realCodexVersion = ($verified | Where-Object { $_.sha256 -eq $actualHash } | Select-Object -First 1).version
   desktopExecutable = $DesktopExecutable
   desktopPackageFamilyName = if ($desktopPackage) { $desktopPackage.PackageFamilyName } else { $null }
   desktopAppId = $desktopAppId
@@ -74,7 +87,34 @@ $settings = [ordered]@{
 }
 if ($ValidateOnly) { $settings | ConvertTo-Json -Depth 4; return }
 $outputExecutable = Join-Path $adapterRoot 'threadbrief-codex.exe'
-& $compiler /nologo /target:exe /optimize+ /reference:System.Web.Extensions.dll "/out:$outputExecutable" (Join-Path $adapterRoot 'CliBridge.cs')
-if ($LASTEXITCODE -ne 0) { throw 'Native adapter compilation failed.' }
-[IO.File]::WriteAllText((Join-Path $adapterRoot 'runtime-config.json'), ($settings | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+$temporary = Join-Path $adapterRoot ("bridge-" + [guid]::NewGuid().ToString('N') + '.tmp.exe')
+$configFile = Join-Path $adapterRoot 'runtime-config.json'
+$configTemp = $temporary + '.json'
+$rollbackDirectory = Join-Path $adapterRoot '.runtime\rollback'
+New-Item -ItemType Directory -Force -Path $rollbackDirectory | Out-Null
+$previousBridge = Join-Path $rollbackDirectory 'threadbrief-codex.exe'
+$previousConfig = Join-Path $rollbackDirectory 'runtime-config.json'
+function Publish-ThreadBriefFile([string]$SourceFile, [string]$OutputFile, [string]$BackupFile) {
+  # Windows PowerShell 5.1 coerces a null string to an invalid empty path.
+  if ([IO.File]::Exists($OutputFile)) { [IO.File]::Replace($SourceFile, $OutputFile, $BackupFile) }
+  else { [IO.File]::Move($SourceFile, $OutputFile) }
+}
+try {
+  & $compiler /nologo /target:exe /optimize+ /reference:System.Web.Extensions.dll "/out:$temporary" (Join-Path $adapterRoot 'CliBridge.cs')
+  if ($LASTEXITCODE -ne 0) { throw 'Native adapter compilation failed.' }
+  $settings.bridgeSha256 = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
+  [IO.File]::WriteAllText($configTemp, ($settings | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+  $hadBridge = [IO.File]::Exists($outputExecutable)
+  Publish-ThreadBriefFile $temporary $outputExecutable $previousBridge
+  try { Publish-ThreadBriefFile $configTemp $configFile $previousConfig }
+  catch {
+    if ($hadBridge) { [IO.File]::Replace($previousBridge, $outputExecutable, $temporary) }
+    else { [IO.File]::Move($outputExecutable, $temporary) }
+    throw
+  }
+} finally {
+  foreach ($file in @($temporary, $configTemp)) {
+    if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+  }
+}
 Write-Output $outputExecutable

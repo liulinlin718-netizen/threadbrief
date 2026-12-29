@@ -11,11 +11,12 @@ import { prepareTurn, createAcceptedReceipt } from './request-overlay.mjs';
 import { readAcceptedReceipt, writeAcceptedReceipt } from './receipt-ledger.mjs';
 import { createTaskScheduler } from './task-scheduler.mjs';
 import { createBackgroundWork } from './background-work.mjs';
+import { createTurnContext, isStdioAppServer, observedUsage } from './turn-context.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(await readFile(path.join(directory, 'runtime-config.json'), 'utf8'));
 const args = process.argv.slice(2);
-const serverMode = args.includes('app-server') && !args.some(value => ['--help', '-h', 'generate-json-schema', 'generate-ts', 'daemon'].includes(value));
+const serverMode = isStdioAppServer(args);
 const desktopIntegration = config.automaticPanelMount === true
   && ['desktop-threadbrief', 'desktop-package-diagnostic'].includes(process.env.THREADBRIEF_LAUNCH_KIND);
 let hookRegistration, prepareHookTrust;
@@ -69,6 +70,7 @@ if (!serverMode) {
 } else {
   const binding = JSON.parse(await readFile(config.currentThreadBinding, 'utf8'));
   const store = new ThreadStore(config.dataDirectory);
+  const turnContext = createTurnContext();
   const receiptTails = new Map(), receiptFailures = new Map();
   const probeRunId = process.env.THREADBRIEF_NATIVE_MOUNT_PROBE;
   const probeEnabled = process.env.THREADBRIEF_LAUNCH_KIND === 'desktop-package-diagnostic'
@@ -76,7 +78,8 @@ if (!serverMode) {
   const integrationEnabled = desktopIntegration;
   const internalRpc = integrationEnabled || probeEnabled ? (await import('./internal-rpc.mjs')).createInternalRpc({
     write: bytes => child.stdin.write(bytes),
-    methods: ['mcpServerStatus/list', 'thread/start', 'thread/read', 'thread/inject_items', 'thread/unsubscribe', 'mcpServer/tool/call', 'skills/list', 'plugin/installed', 'app/installed', 'config/read', 'hooks/list'],
+    methods: ['mcpServerStatus/list', 'thread/read', 'mcpServer/tool/call', 'skills/list', 'plugin/installed', 'app/installed', 'config/read', 'hooks/list',
+      ...(probeEnabled ? ['thread/start', 'thread/inject_items', 'thread/unsubscribe'] : [])],
     timeoutMs: 15000,
   }) : null;
   let probeStarted = false;
@@ -94,12 +97,21 @@ if (!serverMode) {
   let automaticPanel, prepareCapabilities, prepareSkills, prepareMcpLaunch, mcpId, readCatalog, evaluateToolPolicy, recordHookScope, recordPromptScope, evidenceWriter, evidenceReader;
   const taskEvidence = new Map();
   const taskCatalogs = new Map();
+  const invalidatedSkills = new Set();
   const taskCwds = new Map();
   const taskParents = new Map();
   const promptHookTasks = new Set();
   const trustedHookSources = new Set();
   const catalogRefreshedAt = new Map();
+  const checkedPolicy = new Map();
+  const latestCatalogRead = new Map();
   const closedTasks = new Set();
+  const scheduleMount = threadId => {
+    if (!automaticPanel || !scopeForThread(threadId || '')) return;
+    setImmediate(() => {
+      if (!closedTasks.has(threadId)) void automaticPanel.mount({ threadId });
+    });
+  };
   const observeThread = thread => {
     if (!scopeForThread(thread?.id || '')) return;
     closedTasks.delete(thread.id);
@@ -120,7 +132,7 @@ if (!serverMode) {
     // Coalesce requests and rate-limit failures too; never retry on every turn.
     catalogRefreshedAt.set(threadId, Date.now());
     catalogs.enqueue(threadId, async () => {
-      if (!closedTasks.has(threadId)) await automaticPanel.refreshCatalog({ threadId, waitForObserver: true });
+      if (!closedTasks.has(threadId)) await automaticPanel.refreshCatalog({ threadId, waitForObserver: true, force });
     });
   };
   if (integrationEnabled) {
@@ -130,7 +142,7 @@ if (!serverMode) {
       const { openThreadBindings } = await import('../lib/thread-bindings.mjs');
       const registry = await openThreadBindings({ directory: panel.registryDirectory, binding });
       const { createAutomaticPanel } = await import('./automatic-panel.mjs');
-      const { readCapabilityCatalog } = await import('./capability-catalog.mjs');
+      const { readCapabilityCatalog, failureKinds } = await import('./capability-catalog.mjs');
       readCatalog = readCapabilityCatalog;
       ({ prepareSkillTurn: prepareSkills } = await import('./skill-turn.mjs'));
       if (hookRegistration?.enabled) {
@@ -149,15 +161,23 @@ if (!serverMode) {
           scope: scopeForThread(threadId), toolName: `mcp__${server}__${tool}`, config, store,
         }),
         onObservation: outcome => updateEvidence(outcome.threadId, { mountStatus: outcome.accepted ? outcome.status : 'error', profileStatus: taskEvidence.get(outcome.threadId)?.profileStatus || 'ready' }),
-        onCatalog: async ({ threadId, servers }) => {
+        onCatalog: async ({ threadId, servers, force = true }) => {
+          if (closedTasks.has(threadId)) return;
+          const current = {};
+          latestCatalogRead.set(threadId, current);
+          catalogRefreshedAt.set(threadId, Date.now());
           if (!taskCwds.has(threadId)) {
             const read = await internalRpc.call('thread/read', { threadId, includeTurns: false });
+            if (latestCatalogRead.get(threadId) !== current) return;
             if (!read.error && read.result?.thread?.id === threadId) observeThread(read.result.thread);
           }
-          const catalog = await readCapabilityCatalog({ rpc: internalRpc, scope: scopeForThread(threadId), cwd: taskCwds.get(threadId) || path.dirname(config.currentThreadBinding), servers });
-          if (closedTasks.has(threadId)) return;
+          const cwd = taskCwds.get(threadId);
+          if (!cwd) return;
+          const catalog = await readCapabilityCatalog({ rpc: internalRpc, scope: scopeForThread(threadId), cwd, servers, previous: taskCatalogs.get(threadId), force });
+          if (latestCatalogRead.get(threadId) !== current) return;
           taskCatalogs.set(threadId, catalog);
-          await updateEvidence(threadId, { catalog: catalog.items, catalogObservedAt: new Date().toISOString(), catalogFailedKinds: catalog.failures.map(kind => ({ skills: 'skill', plugins: 'plugin', apps: 'app' })[kind]), capabilityStatus: taskEvidence.get(threadId)?.capabilityStatus || 'catalog-observed', profileStatus: taskEvidence.get(threadId)?.profileStatus || 'ready' });
+          if (!catalog.failures.includes('skills')) invalidatedSkills.delete(threadId);
+          await updateEvidence(threadId, { catalog: catalog.items, catalogObservedAt: new Date().toISOString(), catalogFailedKinds: catalog.failures.map(kind => failureKinds[kind]), capabilityStatus: taskEvidence.get(threadId)?.capabilityStatus || 'catalog-observed', profileStatus: taskEvidence.get(threadId)?.profileStatus || 'ready' });
         },
       });
     } catch (error) {
@@ -234,7 +254,13 @@ if (!serverMode) {
           const saved = await evidenceReader(config.nativeEvidenceDirectory, scopeForThread(threadId), { bridgeDirectory: evidenceDirectory });
           // Expired runtime evidence is not proof of enforcement, but its exact
           // locally observed config mappings remain usable for this same scope.
-          if (saved?.evidence) { catalog = { scope: saved.evidence.scope, items: saved.evidence.catalog }; taskCatalogs.set(threadId, catalog); }
+          if (saved?.evidence) {
+            catalog = { scope: saved.evidence.scope, items: saved.evidence.catalog };
+            // Old mappings are only useful for resume. A skill needs a
+            // successful read from this bridge before it can be auto-added.
+            invalidatedSkills.add(threadId);
+            taskCatalogs.set(threadId, catalog);
+          }
         }
         const scope = scopeForThread(threadId || '');
         let profile;
@@ -262,8 +288,10 @@ if (!serverMode) {
       if (launchPlan?.changed) return lifecycleMessage;
       if (hookPlan?.changed) return lifecycleMessage;
     }
+    const captured = scopeForThread(message.params?.threadId || '') ? turnContext.capture(message) : null;
+    if (captured) pending.set(idKey(message.id), { kind: 'client-context', captured });
     if (message.method !== 'turn/start') return null;
-    if (automaticPanel && scopeForThread(message.params?.threadId || '')) setImmediate(() => automaticPanel.mount({ threadId: message.params.threadId }));
+    scheduleMount(message.params?.threadId);
     const scope = scopeForThread(message.params?.threadId || '');
     let plan, skillPlan, profile;
     try {
@@ -289,13 +317,21 @@ if (!serverMode) {
         if (taskParents.get(scope.threadId)) return null;
       }
       if (automaticPanel && scope && Object.entries(profile.overrides).some(([id, mode]) => mode === 'off' && /^(?:mcp|plugin|app):/u.test(id))) {
-        refreshCatalog(scope.threadId);
+        const policy = JSON.stringify(profile.overrides);
+        const changed = checkedPolicy.get(scope.threadId) !== policy;
+        checkedPolicy.set(scope.threadId, policy);
+        refreshCatalog(scope.threadId, { force: changed });
+      } else if (scope) {
+        checkedPolicy.delete(scope.threadId);
       }
       const turnStore = { get: async () => profile };
       const acceptedReceipt = scope ? await readAcceptedReceipt(path.join(evidenceDirectory, 'receipts'), scope) : null;
-      plan = await prepareTurn({ message, store: turnStore, scopeForThread, acceptedReceipt });
+      plan = await prepareTurn({ message, store: turnStore, scopeForThread, acceptedReceipt,
+        retainedContext: scope && turnContext.fragments(scope.threadId) });
       if (plan.status !== 'unsupported' && prepareSkills && scope) {
         let catalog = taskCatalogs.get(scope.threadId);
+        const age = Date.now() - Date.parse(taskEvidence.get(scope.threadId)?.catalogObservedAt);
+        if (invalidatedSkills.has(scope.threadId) || !(age >= 0 && age <= 30_000) || catalog?.failures?.includes('skills')) catalog = undefined;
         if (!catalog && Object.entries(profile.overrides).some(([id, mode]) => id.startsWith('skill:') && mode === 'on')) {
           let cwd = message.params.cwd || taskCwds.get(scope.threadId);
           if (!cwd) {
@@ -303,11 +339,11 @@ if (!serverMode) {
             if (!read.error && read.result?.thread?.id === scope.threadId) cwd = read.result.thread.cwd;
           }
           if (cwd) {
-            catalog = await readCatalog({ rpc: internalRpc, scope, cwd, servers: [] });
-            taskCatalogs.set(scope.threadId, catalog);
+            catalog = await readCatalog({ rpc: internalRpc, scope, cwd, servers: [], skillsOnly: true });
           }
         }
-        skillPlan = prepareSkills({ message: plan.message, profile, scope, catalog });
+        skillPlan = prepareSkills({ message: plan.message, profile, scope, catalog,
+          disabledPluginIds: turnContext.disabled(scope.threadId, message.params.disabledPluginIds) });
         if (skillPlan.status === 'unsupported') plan = { status: 'unsupported', reason: 'SKILL_SELECTION_UNAVAILABLE', unsupportedCapabilities: skillPlan.unsupportedCapabilities };
       }
     } catch {
@@ -315,6 +351,7 @@ if (!serverMode) {
     }
     if (signal?.aborted) return null;
     if (plan.status === 'unsupported') {
+      pending.delete(idKey(message.id));
       await audit('profile-preparation-failed', { threadId: scope?.threadId, reason: plan.reason });
       // Reject just this request: a broken task card must never terminate the
       // shared backend or interrupt unrelated tasks.
@@ -328,7 +365,7 @@ if (!serverMode) {
     }
     if (plan.unsupportedCapabilities?.length) await audit('capability-preferences-present', { threadId: scope?.threadId, count: plan.unsupportedCapabilities.length });
     if (plan.changed || skillPlan?.changed) {
-      pending.set(idKey(message.id), { kind: 'overlay', prepared: plan.prepared, skillPlan, scope, revision: profile.revision });
+      pending.set(idKey(message.id), { kind: 'overlay', prepared: plan.prepared, skillPlan, scope, revision: profile.revision, captured });
       if (plan.changed) await audit('profile-request-prepared', { threadId: scope.threadId, revision: plan.prepared.revision, mode: plan.prepared.mode });
       return skillPlan?.message ?? plan.message;
     }
@@ -350,12 +387,12 @@ if (!serverMode) {
     if (recordHookScope && message.method === 'hook/started') {
       const receipt = await recordHookScope({ notification: message, directory: path.join(evidenceDirectory, 'hook-scopes'), authority: binding })
         .catch(() => { void audit('hook-scope-recording-failed', { threadId: message.params?.threadId }).catch(() => {}); });
-      if (receipt && automaticPanel) setImmediate(() => automaticPanel.mount({ threadId: receipt.scope.threadId }));
+      if (receipt) scheduleMount(receipt.scope.threadId);
     }
     if (recordPromptScope && message.method === 'hook/started' && message.params?.run?.eventName === 'userPromptSubmit') {
       const receipt = await recordPromptScope({ notification: message, directory: path.join(evidenceDirectory, 'prompt-scopes'), authority: binding })
         .catch(() => { void audit('prompt-scope-recording-failed', { threadId: message.params?.threadId }).catch(() => {}); });
-      if (receipt && automaticPanel) setImmediate(() => automaticPanel.mount({ threadId: receipt.scope.threadId }));
+      if (receipt) scheduleMount(receipt.scope.threadId);
     }
     if (recordHookScope && message.method === 'hook/completed' && trustedHookSources.has(message.params?.run?.sourcePath)
       && message.params.run.eventName === 'preToolUse'
@@ -380,19 +417,38 @@ if (!serverMode) {
       && item.tool === 'spawnAgent' && item.status === 'completed' && item.senderThreadId === message.params.threadId
       && Array.isArray(item.receiverThreadIds)) {
       for (const threadId of item.receiverThreadIds) if (scopeForThread(threadId)) {
-        setImmediate(() => automaticPanel.mount({ threadId }));
+        scheduleMount(threadId);
       }
     }
-    if (message.method === 'skills/changed') for (const threadId of taskCwds.keys()) refreshCatalog(threadId);
+    if (message.method === 'thread/tokenUsage/updated') {
+      const usage = observedUsage(message.params);
+      if (usage) await updateEvidence(message.params.threadId, { usage });
+    }
+    if (['skills/changed', 'mcpServer/startupStatus/updated', 'mcpServer/oauthLogin/completed', 'app/list/updated'].includes(message.method)) {
+      const target = message.params?.threadId;
+      for (const threadId of taskCwds.keys()) if (!target || target === threadId) {
+        if (message.method === 'skills/changed') {
+          // Keep previous items for display only. Invalidate any older
+          // in-flight result before starting the replacement read.
+          latestCatalogRead.delete(threadId);
+          invalidatedSkills.add(threadId);
+        }
+        refreshCatalog(threadId, { force: message.method === 'skills/changed' });
+      }
+    }
     if (message.method === 'thread/closed') {
       const threadId = message.params?.threadId;
       closedTasks.add(threadId); catalogs.cancel(threadId);
-      for (const map of [taskEvidence, taskCatalogs, taskCwds, taskParents, catalogRefreshedAt]) map.delete(threadId);
+      turnContext.close(threadId);
+      invalidatedSkills.delete(threadId);
+      automaticPanel?.close(threadId);
+      for (const map of [taskEvidence, taskCatalogs, taskCwds, taskParents, catalogRefreshedAt, latestCatalogRead, checkedPolicy]) map.delete(threadId);
       promptHookTasks.delete(threadId);
     }
     const request = message.id === undefined ? null : pending.get(idKey(message.id));
     if (!request || message.method) return null;
     pending.delete(idKey(message.id));
+    turnContext.accept(request.captured, message);
     if (request.kind === 'initialize' && message.result && !message.error) {
       initialized = true; await writeStatus(); await audit('app-server-initialized');
       startProbe();

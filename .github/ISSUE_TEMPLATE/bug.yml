@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a reproducible issue with the card, local service or optional adapter.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a disposable task. Omit card URLs, account details, real prompts, logs, credentials and configuration files.
+        For a security issue please follow SECURITY.md.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: ThreadBrief version, OS, Node version and integration mode. Include Codex version only for adapter problems.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe the smallest example with synthetic data.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Include the connection label and whether an unrelated task was affected.
+    validations:
+      required: true

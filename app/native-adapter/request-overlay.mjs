@@ -68,7 +68,7 @@ function unmodified(message, status, extra = {}) {
  * coverage flags: it uses the same canonical user-preference payload while
  * claiming neither complete fork-history isolation nor capability enforcement.
  */
-export async function prepareTurn({ message, store, scopeForThread, acceptedReceipt } = {}) {
+export async function prepareTurn({ message, store, scopeForThread, acceptedReceipt, retainedContext } = {}) {
   if (!record(message) || message.method !== 'turn/start') return unmodified(message, 'passthrough');
   if (!record(message.params) || typeof message.params.threadId !== 'string' || !message.params.threadId) {
     return unmodified(message, 'unmapped-thread');
@@ -99,7 +99,7 @@ export async function prepareTurn({ message, store, scopeForThread, acceptedRece
     return unmodified(message, partial ? 'unsupported-capabilities' : 'passthrough', extra);
   }
   if (!validId(message.id)) return unmodified(message, 'unsupported', { ...extra, reason: 'REQUEST_ID_REQUIRED' });
-  const existing = message.params.additionalContext;
+  const existing = message.params.additionalContext ?? retainedContext;
   if (existing !== undefined && existing !== null && !record(existing)) {
     return unmodified(message, 'unsupported', { ...extra, reason: 'ADDITIONAL_CONTEXT_INVALID' });
   }
@@ -113,7 +113,7 @@ export async function prepareTurn({ message, store, scopeForThread, acceptedRece
   const payload = {
     // Revision belongs in the local receipt, not model context: changing only
     // a capability switch must not rewrite an unchanged persona fragment.
-    type: 'threadbrief.user-preferences', version: 2, scope, mode,
+    type: 'threadbrief.user-preferences', version: 3, mode,
     persona: profile.persona, background: profile.background, overrides: {}, capabilityChanges: [],
   };
   const compileContext = value => Object.freeze({
@@ -129,8 +129,14 @@ export async function prepareTurn({ message, store, scopeForThread, acceptedRece
   // Keep an already accepted legacy revision byte-identical. Migrate only on
   // a later saved revision, avoiding conflicting immutable acceptance records.
   if (acceptedReceipt?.revision === profile.revision) {
-    const legacy = compileContext({ ...payload, version: 1, revision: profile.revision });
-    if (hash(stableSerialize(legacy)) === acceptedReceipt.compiledHash) context = legacy;
+    for (const legacyPayload of [
+      { ...payload, version: 2, scope },
+      { ...payload, version: 1, scope, revision: profile.revision },
+      { ...payload, version: 1, revision: profile.revision },
+    ]) {
+      const legacy = compileContext(legacyPayload);
+      if (hash(stableSerialize(legacy)) === acceptedReceipt.compiledHash) { context = legacy; break; }
+    }
   }
   const value = stableSerialize(context);
   const compiledHash = hash(value);

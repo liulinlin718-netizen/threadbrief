@@ -23,7 +23,7 @@ const boundary = Object.freeze({
  * A disabled switch stops this adapter's future invocations; it cannot erase
  * skill text already in history or prevent the user from invoking a skill.
  */
-export function prepareSkillTurn({ message, profile, scope, catalog } = {}) {
+export function prepareSkillTurn({ message, profile, scope, catalog, disabledPluginIds } = {}) {
   const unchanged = (status, extra = {}) => ({ message, changed: false, status,
     appendedCapabilities: [], unsupportedCapabilities: [], revision: profile?.revision,
     integrationBoundary: boundary, ...extra });
@@ -49,7 +49,9 @@ export function prepareSkillTurn({ message, profile, scope, catalog } = {}) {
     const item = matches[0], mapping = item.configMapping;
     // A plugin switch temporarily suppresses its children without discarding
     // their saved choices or preventing an otherwise valid conversation turn.
-    if (item.kind === 'skill' && item.parentId && profile.overrides[item.parentId] === 'off') continue;
+    if (item.kind === 'skill' && item.parentId && (profile.overrides[item.parentId] === 'off'
+      || (item.parentId.startsWith('plugin:') && disabledPluginIds?.has(item.parentId.slice(7))))) continue;
+    if (catalog.failures?.includes('skills')) { reject('SKILL_CATALOG_UNAVAILABLE'); continue; }
     if (item.kind !== 'skill' || !record(mapping) || mapping.kind !== 'skill'
       || !skillPath(mapping.path) || !text(mapping.skillName)) { reject('EXACT_SKILL_MAPPING_INVALID'); continue; }
     if (item.hostAllowed === false) { reject('HOST_PERMISSION_DENIED'); continue; }

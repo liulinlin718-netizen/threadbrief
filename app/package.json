@@ -1,11 +1,16 @@
 {
   "name": "threadbrief-panel",
-  "version": "0.3.3",
+  "version": "0.4.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Thread-scoped configuration panel and explicit host integration contract",
   "scripts": {
-    "start": "node server.mjs",
+    "start": "node cli.mjs start",
+    "cards": "node cli.mjs cards",
+    "here": "node cli.mjs here",
+    "doctor": "node cli.mjs doctor",
+    "stop": "node cli.mjs stop",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs native-adapter/*.test.mjs",
     "test:browser": "node tests/verify-browser.cjs"
   },

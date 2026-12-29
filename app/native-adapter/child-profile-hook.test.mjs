@@ -17,7 +17,7 @@ const receipt={scope,turnId:turn};
 const defaultArgs=()=>({input,config,authority,readScope:async()=>receipt,store:{get:async()=>empty(),history:async()=>[]}});
 const payload=result=>JSON.parse(result.hookSpecificOutput.additionalContext.split('\n').at(-1));
 const item=file=>({id:'skill:test',kind:'skill',defaultEnabled:true,configMapping:{kind:'skill',path:file,skillName:'Fixture'}});
-const evidence=items=>async()=>({evidence:{scope,catalog:items}});
+const evidence=items=>async()=>({live:true,catalogFresh:true,evidence:{scope,catalog:items}});
 async function fixture(t){const base=path.resolve(tmpdir()),directory=await mkdtemp(path.join(base,'threadbrief-child-hook-'));assert.equal(path.dirname(directory),base);t.after(()=>rm(directory,{recursive:true,force:true}));return directory;}
 function withProfile(profile,history=[profile]){return {...defaultArgs(),store:{get:async found=>{assert.deepEqual(found,scope);return profile;},history:async found=>{assert.deepEqual(found,scope);return history;}}};}
 
@@ -44,6 +44,7 @@ test('selected Skill text uses trusted catalog, parent gate and later stop witho
  const directory=await fixture(t),file=path.join(directory,'SKILL.md');await writeFile(file,'# Fixture\nUser-selected skill body.');
  const profile={...empty(),revision:1,overrides:{'skill:test':'on'}};
  const result=await evaluateChildProfileHook({...withProfile(profile),readEvidence:evidence([item(file)])});
+ assert.equal(Object.hasOwn(payload(result).skills[0], 'path'), false);
  assert.equal(payload(result).skills[0].text,'# Fixture\nUser-selected skill body.');assert.match(result.hookSpecificOutput.additionalContext,/not native type:skill/);
  const off={...profile,revision:2,overrides:{'skill:test':'off'}};
  assert.deepEqual(payload(await evaluateChildProfileHook({...withProfile(off,[profile,off]),readSkill:()=>{throw new Error('Off read');}})),{stoppedSkills:['skill:test']});
@@ -51,6 +52,19 @@ test('selected Skill text uses trusted catalog, parent gate and later stop witho
  const gated=await evaluateChildProfileHook({...withProfile(parentOff,[profile,parentOff]),readEvidence:evidence([{...item(file),parentId:'plugin:fixture'}]),readSkill:()=>{throw new Error('Parent-off read');}});
  assert.deepEqual(payload(gated),{stoppedSkills:['skill:test']});
 });
+test('expired or failed skill catalogs never cause a child to read the last observed file', async () => {
+ const profile = { ...empty(), revision: 1, overrides: { 'skill:test': 'on' } };
+ const current = await evidence([item(path.resolve('SKILL.md'))])();
+ for (const mask of [{ live: false }, { catalogFresh: false },
+   { evidence: { ...current.evidence, catalogFailedKinds: ['skill'] } }]) {
+   let reads = 0;
+   const result = await evaluateChildProfileHook({ ...withProfile(profile),
+     readEvidence: async () => ({ ...current, ...mask }), readSkill: async () => { reads++; return 'test'; } });
+   assert.equal(result.decision, 'block');
+   assert.equal(reads, 0);
+ }
+});
+
 test('bad scope/path/disabled loader and missing or oversized skill block without claiming inclusion',async t=>{
  const directory=await fixture(t),file=path.join(directory,'SKILL.md'),profile={...empty(),revision:1,overrides:{'skill:test':'on'}};
  for(const entries of [[],[item('relative/SKILL.md')],[{...item(file),defaultEnabled:false}],[{...item(file),hostAllowed:false}]]){

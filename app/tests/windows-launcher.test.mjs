@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, copyFile, cp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, copyFile, cp, readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -47,13 +47,18 @@ test('Windows launcher ignores a stale private catalog, then starts, reuses and 
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await mkdir(path.join(fixture, 'host-probe'), { recursive: true });
-  for (const file of ['server.mjs', 'Start-Panel.ps1']) await copyFile(path.join(app, file), path.join(fixture, file));
+  for (const file of ['server.mjs', 'cli.mjs', 'Start-Panel.ps1']) await copyFile(path.join(app, file), path.join(fixture, file));
   for (const directory of ['lib', 'public']) await cp(path.join(app, directory), path.join(fixture, directory), { recursive: true });
   await writeFile(path.join(fixture, 'current-thread.json'), JSON.stringify(binding));
   await writeFile(path.join(fixture, 'host-probe', 'catalog-snapshot.json'), JSON.stringify({ binding, observedAt: '2000-01-01T00:00:00.000Z', items: [
     { id: 'mcp:stale', name: 'Stale MCP', kind: 'mcp', defaultEnabled: true, available: true },
   ] }));
-  const launch = () => run(powershell, ['-NoProfile', '-NonInteractive', '-File', path.join(fixture, 'Start-Panel.ps1'), '-Port', '0', '-NodeExecutable', process.execPath], { windowsHide: true, timeout: 15000 });
+  const launch = async (...args) => {
+    const started = performance.now();
+    const output = await run(powershell, ['-NoProfile', '-NonInteractive', '-File', path.join(fixture, 'Start-Panel.ps1'), '-Port', '0', '-NodeExecutable', process.execPath, ...args], { windowsHide: true, timeout: 20000 });
+    assert.ok(performance.now() - started < 19000, 'detached server must release the stdout pipe before timeout');
+    return output;
+  };
   const first = await launch();
   assert.equal(first.stderr, '');
   const metadata = JSON.parse(await readFile(metadataFile, 'utf8'));
@@ -67,8 +72,11 @@ test('Windows launcher ignores a stale private catalog, then starts, reuses and 
   assert.deepEqual(state.catalog, []);
   assert.equal(metadata.nativeEvidenceDirectory, path.join(fixture, '.runtime', 'native-evidence'));
   assert.equal(metadata.bridgeDirectory, path.join(fixture, 'native-adapter', '.runtime'));
-  const second = await launch();
+  const other = randomUUID();
+  const [second, sibling] = await Promise.all([launch(), launch('-ThreadId', other)]);
   assert.equal(second.stdout.trim(), metadata.url);
+  assert.equal((await (await fetch(sibling.stdout.trim() + '/api/identity')).json()).id, other);
+  assert.equal((await readdir(path.dirname(metadataFile))).some(name => name.startsWith('launch-')), false);
   assert.equal(JSON.parse(await readFile(metadataFile, 'utf8')).pid, metadata.pid);
   // A stopped service can leave interrupted runtime metadata. Durable task
   // bindings, including the existing card token, must remain recoverable.

@@ -1,3 +1,13 @@
+test('explicitly disabled hooks and conflicting trusted hashes stay under host control', () => {
+  for (const entry of [{ enabled: false }, { trusted_hash: 'sha256:another-owner' }]) {
+    const message = request({ 'hooks.state': { [key]: entry } });
+    const result = trust(message);
+    assert.equal(result.ready, false);
+    assert.equal(result.message, message);
+    assert.equal(result.reason, 'HOST_HOOK_STATE_CONFLICT');
+  }
+});
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

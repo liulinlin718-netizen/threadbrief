@@ -1,0 +1,4 @@
+interface:
+  display_name: "ThreadBrief"
+  short_description: "Open the card for this Codex task"
+  default_prompt: "Use $threadbrief-card to open my current task card."

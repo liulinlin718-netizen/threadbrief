@@ -196,6 +196,10 @@ export function prepareToolPolicyTrust({ message, inventory, registration } = {}
   if (extracted.error) return no(extracted.error);
   let state = extracted.state;
   for (const hook of ownHooks) {
+    const existing = state[hook.key];
+    if (existing?.enabled === false || existing?.trusted_hash != null && existing.trusted_hash !== hook.currentHash) {
+      return no('HOST_HOOK_STATE_CONFLICT');
+    }
     for (const [field, value] of [['enabled', true], ['trusted_hash', hook.currentHash]]) {
       const result = replaceNested(state, [hook.key, field], value);
       if (result.error) return no(result.error);

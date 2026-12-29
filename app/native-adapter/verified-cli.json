@@ -1,0 +1,12 @@
+[
+  {
+    "version": "0.180.0-alpha.5.1",
+    "platform": "win32-x64",
+    "sha256": "354298e06c4272b6e5413bfd0554bc8f35e7862bc0dabe432909948964751beb"
+  },
+  {
+    "version": "0.146.0-alpha.9.2",
+    "platform": "win32-x64",
+    "sha256": "bc45017e8239dc150258f69309ced9df6bbcdf5b8e4f346decf780ac0999e226"
+  }
+]

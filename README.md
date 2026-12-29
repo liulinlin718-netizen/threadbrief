@@ -1,202 +1,90 @@
 # ThreadBrief
 
-**A compact, task-local configuration card for Codex.**
+[简体中文](README.zh-CN.md) · [Windows setup and recovery](docs/operations.md) · [How it works](docs/architecture.md) · [MIT](LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+**Give each Codex task its own working instructions.** Keep a role, project background and tool preferences in a compact card beside the conversation. Reuse a good setup in another thread without changing your global Codex settings.
 
-Keep a task’s persona, background, capability choices, and reusable versions beside the conversation. Give different tasks different working styles while keeping Codex global settings intact.
+A review thread can focus on regressions and use a review skill. An implementation thread can work on the same repository with a different brief. A new task starts with the host's defaults. Opening its card leaves the task configuration untouched.
 
 <table>
-  <tr><th>Persona & background</th><th>Capability switches</th></tr>
+  <tr><th>Role and background</th><th>Capability switches</th><th>Shared versions</th></tr>
   <tr>
-    <td valign="top"><img src="docs/images/card-profile.png" width="340" alt="Actual ThreadBrief card with a code review persona and project background"></td>
-    <td valign="top"><img src="docs/images/card-capabilities.png" width="340" alt="Actual ThreadBrief capability card with two blue Skill switches and one default switch"></td>
+    <td valign="top"><img src="docs/images/card-profile.png" width="300" alt="ThreadBrief role and project background with a copy button"></td>
+    <td valign="top"><img src="docs/images/card-capabilities.png" width="300" alt="Skill switches, search, filters and reset controls"></td>
+    <td valign="top"><img src="docs/images/card-history.png" width="300" alt="Three named versions with rename and delete actions"></td>
   </tr>
 </table>
 
-*Screenshots of the running application, using public example text and a demonstration capability catalog. The card UI is currently in Chinese. These standalone captures retain the actual “not connected / unconfirmed” labels; they do not imply a live Codex or external-service connection.*
+These are [captures of the running panel](app/scripts/capture-readme.cjs) with example data. The interface is in Simplified Chinese. The task card opens as a 42 px bar and expands up to 380 px wide.
 
-## Why ThreadBrief
+<img src="docs/images/card-collapsed.png" width="340" alt="Collapsed task card with the default profile">
 
-Long conversations often need a consistent role, project background, or working convention. Repeating that information in every message is tedious. Putting it in global instructions can affect unrelated work.
+## Get started
 
-ThreadBrief gives each task its own small card. A coding task can keep implementation context, a review task can keep review criteria, and a writing task can keep its intended audience. Shared versions make a useful configuration easy to reuse without linking the tasks’ future edits.
+Use **Node.js 22 or newer** and a writable local folder. Download the [source ZIP](https://github.com/liulinlin718-netizen/threadbrief/archive/refs/heads/codex/public-release.zip) and extract it, or clone the repository. No dependency installation is needed for normal use.
 
-## What you can do
-
-| Feature | What it is for |
-| --- | --- |
-| Persona and background | Keep durable preferences with a particular task. |
-| Skills, MCP, plugins, and apps | Manage task-specific choices from one compact interface. |
-| Runtime catalog | Refresh capabilities from the connected Codex runtime. |
-| Shared named versions | Reuse configurations across tasks in the same host/account scope. |
-| Rename, restore, and delete | Organize saved configurations; protect versions still used by a task. |
-| Default pass-through | Add no persona or Skill content when the card has no overrides. |
-| Local storage | Keep configuration, bindings, and history on your machine. |
-
-The card fits a side panel: **380 px maximum width and 42 px when collapsed**.
-
-<img src="docs/images/card-collapsed.png" width="380" alt="ThreadBrief collapsed to a single compact row">
-
-## A simpler everyday workflow
-
-**Configure once, reuse named versions, and change only what is specific to the task.**
-
-1. **Start with a small profile.** Put the working style in *Persona* and the project facts in *Background*. Keep one-off requests in the conversation.
-2. **Choose capabilities deliberately.** Explicitly enable only Skills you want automatically included in later turns. Leave other choices at their Codex defaults unless this task needs an override.
-3. **Save, then name the version.** Open **详情与历史** (Details & history), choose **···** beside a version, then **重命名** (Rename).
-4. **Reuse it in another task.** Choose **恢复此版本** (Restore this version), then adapt the background. Restoration copies the configuration into that task; subsequent edits remain independent.
-5. **Collapse the card and work.** Reopen it when the task’s role, context, or tool needs change.
-
-A useful starter library:
-
-| Named version | Persona focus | Task-specific background |
-| --- | --- | --- |
-| Implementation partner | Small, verifiable changes | Repository, constraints, acceptance criteria |
-| Code reviewer | Findings supported by evidence | Change under review, compatibility concerns |
-| Technical writer | Clear explanations for the reader | Audience, terminology, document purpose |
-
-These are examples of names you can give saved versions, not preinstalled templates.
-
-<details>
-<summary>See the actual shared-version and management interface</summary>
-
-<img src="docs/images/card-history.png" width="380" alt="Actual version history with three named configurations and Rename and Delete actions">
-
-Renaming changes the shared version name. Restoring affects only the current task. A version still used by any task cannot be deleted; switch those tasks to another configuration first. Deletion removes a version from the reusable history, not from previously sent conversation messages.
-
-</details>
-
-## Install and run
-
-### Requirements
-
-- Windows, Windows PowerShell 5.1, and Codex desktop for Windows
-- Node.js 22 or newer on `PATH`
-- The .NET Framework C# compiler used by the bridge build script
-- A real Codex task UUID, a host identifier, and a stable account-scope identifier
-
-The adapter checks a specific Codex CLI binary: **0.146.0-alpha.9.2**, with its SHA-256 pinned in the build script. A newer or different binary needs compatible adapter validation. Do not bypass the binary check.
-
-### One-time setup
-
-```powershell
+```sh
 git clone https://github.com/liulinlin718-netizen/threadbrief.git
 cd threadbrief
-
-$taskId = Read-Host 'Codex task UUID'
-$accountScope = Read-Host 'Stable local account scope'
-
-.\app\Configure-ThreadBrief.ps1 `
-  -ThreadId $taskId `
-  -HostId local `
-  -AccountScope $accountScope
-
-.\app\Start-ThreadBrief-Codex.ps1 -ValidateOnly
+npm start
 ```
 
-Obtain the task UUID from trusted Codex task metadata or a host integration. Use a stable, non-secret `accountScope`; use different values for accounts that must remain separate. This label is a local namespace, not an account sign-in or authorization mechanism.
+On Windows you can double-click **`Start-Panel.cmd`** instead. A fresh installation opens a local preset library. No thread ID or Codex login is required. If the browser does not open, use the private URL printed by the launcher.
 
-Completely exit Codex, then start it through:
+1. In **人设**, enter a role and background. For example, try “Review only the changed code. Give a file and line for each finding.”
+2. Press **保存** or Ctrl/Cmd+S. Use **复制协作说明** to copy the text into any conversation.
+3. Open **共享版本**, use **···** to name the preset, then preview it in another card before confirming a restore.
 
-```powershell
-.\Start-ThreadBrief.cmd
+## Choose how to use the card
+
+| Goal | Entry point | What happens |
+| --- | --- | --- |
+| Create or reuse a preset | `npm start` | Opens the local library or the installation's original card. Saving persists locally. |
+| Find an existing card | `npm run cards` or `Start-Cards.cmd` | Opens a searchable directory of registered tasks in this installation. |
+| Open the calling task | `npm run here` in a Codex task shell | Prints a private card link using `CODEX_THREAD_ID`. It leaves the primary binding alone. |
+| Apply preferences to turns | [Optional Windows adapter](docs/operations.md) | Reads the matching task on supported turns and requests a right-side browser panel when the host tool is available. |
+
+For a project-local shortcut, run `node scripts/link-skill.mjs "PATH_TO_PROJECT"` from the ThreadBrief checkout. In that project, ask Codex to use `$threadbrief-card` to open the current card. The [skill](integrations/threadbrief-card/SKILL.md) verifies the calling thread. It only opens the panel. Remove the link with `node scripts/link-skill.mjs --remove "PATH_TO_PROJECT"`.
+
+### Optional Windows desktop integration
+
+Use Windows x64, Windows PowerShell 5.1, the .NET Framework C# compiler and a [verified Codex CLI build](app/native-adapter/verified-cli.json).
+
+1. Run **`Setup-ThreadBrief.cmd`** to build and check the local adapter. It leaves an existing Codex session running.
+2. When convenient, fully exit Codex. Launch **`Start-ThreadBrief.cmd`**, then open or resume a task. An unconfigured launcher opens the local panel.
+3. Check **连接与更多操作**. **未接通** means the card is local only. A queued request to open a sidebar does not confirm that the page is visible. Use `npm run cards` if the panel did not appear.
+
+The adapter is scoped to the launched process. Start Codex normally after exiting to return to the standard launch path. ThreadBrief is an independent project. The sidebar is a browser panel and depends on the host's available tools.
+
+## What the switches control
+
+- **Role and background** are task-local user preferences. Supported ordinary turns receive a stable context fragment. Supported internal child turns use a scoped prompt hook. Existing instructions and permissions still apply.
+- **Skills** starts with Codex's normal selection. Blue requests automatic inclusion on later supported turns. Turning it off stops further automatic additions. Earlier messages and explicit skill calls remain.
+- **MCP and plugins** control supported tool calls in that task. A plugin switch can pause its managed children while preserving their choices.
+- **Apps** require verified tool ownership. Unmapped switches are disabled. No switch grants authentication or extra permission.
+
+A saved preference, a host acknowledgement and a tool invocation are different events. The card reports them separately. Treat these controls as workflow preferences, never as a security boundary. [Coverage and limitations](docs/architecture.md) explains fallback behavior and cache implications.
+
+## Versions and privacy
+
+- A save updates only the current task. The shared library groups identical profiles in the same installation, host and account namespace. A restore creates a local revision when the content changes. Renaming and deletion affect the shared list. An active version cannot be deleted.
+- Shared versions include the role, background and selected capabilities. Use separate installations for different users or trust boundaries. The default namespace is local and does not detect account changes.
+- Local data and backups contain plaintext. Keep card URLs, private JSON and exported presets out of public issues. Deleting a version hides it from the library and retains immutable task history.
+- **连接与更多操作** includes draft import, export and reset. A reset takes effect on save. Full backups and clean restores are covered in the [operations guide](docs/operations.md).
+
+```sh
+npm run doctor
+npm run backup
+npm stop
 ```
 
-The adapter registers cards for tasks it observes and requests that Codex open them in the task’s browser side panel. The card is a local web panel; it does not replace Codex’s built-in summary card. Check **Details & history** for the connection and mount status.
+## Development
 
-For subsequent sessions, use the same launcher. Ordinary card edits apply to later task activity; they do not require rebuilding the bridge. Updating adapter code requires a fresh launch.
-
-### Open only the local panel
-
-```powershell
-.\app\Start-Panel.ps1
-```
-
-Open the local URL printed by the script. This mode lets you edit and inspect stored configurations. Applying persona input and tool policies inside Codex requires the adapter connection.
-
-## What the switches mean
-
-| Control | Meaning |
-| --- | --- |
-| Follow Codex / restore default | Remove this card’s override and use native defaults. |
-| Skill on | Request automatic inclusion in future turns. |
-| Skill off | Stop the card from automatically adding it; explicit user invocation and existing history remain possible. |
-| MCP on/off | Request task-local use or blocking on supported execution paths; no new permissions are granted. |
-| Plugin on/off | Control connected Skill/MCP child capabilities; other plugin entry points depend on host support. |
-| App on/off | Save a task preference; enforcement needs a connected app and verified tool mapping. |
-
-**Saved is different from applied.** The interface separates unsaved edits, persisted configuration, and host execution observations. An enabled switch alone is not proof that a tool is connected or that a model used the configuration. Changes cannot undo actions already performed.
-
-## How task isolation works
-
-```mermaid
-flowchart LR
-    R[Codex runtime catalog] --> C[Task card]
-    C --> T[(Task-local configuration)]
-    C --> V[(Shared named versions)]
-    V -. Copy into current task .-> T
-    T --> A[Turn input and supported tool policies]
-```
-
-- **Task state:** `hostId + accountScope + task UUID`.
-- **Shared version library:** `hostId + accountScope`.
-- **Storage:** local files, checked revisions, and guarded concurrent updates.
-- **Integration:** a per-launch Codex adapter; task switches do not rewrite global Codex settings.
-
-An unchanged default card adds no persona or Skill content. Catalog refreshes and UI timestamps stay outside the model prompt, and capability preferences preserve the tool schema. These choices support stable cache prefixes; server-side cache hits are not guaranteed.
-
-Persona text is a working preference, not a replacement for system rules or host permissions. Internal subagent context uses the host’s hook mechanism, whose message role is controlled by Codex. Clearing the card stops or resets future additions; it does not erase inherited conversation history.
-
-## Common questions
-
-**Why does the card say “saved · not connected”?**
-
-The local store accepted the configuration, but a live adapter connection has not been confirmed. Start Codex through `Start-ThreadBrief.cmd` and inspect the connection details. Opening `Start-Panel.ps1` alone only starts the panel service.
-
-**Do I need to configure every task from scratch?**
-
-No. Use a named shared version as a starting point, restore it into the new task, and change its background. Restored copies do not follow later edits to the original task.
-
-**Can this install an MCP server or log into an app?**
-
-No. Install and connect capabilities through the host first. The card manages task-local choices for capabilities the host provides.
-
-**Can I leave the card untouched?**
-
-Yes. Default fields and choices add no persona or Skill overlay. Opening the card alone does not create a saved configuration revision.
-
-## Repository and development
-
-| Path | Purpose |
-| --- | --- |
-| `Start-ThreadBrief.cmd` | Windows launch entry point |
-| `app/Configure-ThreadBrief.ps1` | Bridge build and explicit initial binding |
-| `app/Start-ThreadBrief-Codex.ps1` | Preflight and adapter launch |
-| `app/public/` | Actual card interface |
-| `app/lib/` | Panel service, storage, bindings, and evidence |
-| `app/native-adapter/` | Task input, scheduling, catalog, and tool policy integration |
-| `app/scripts/capture-readme.cjs` | Reproduce screenshots with disposable example data |
-| `docs/images/` | Screenshots used in both READMEs |
-| `preview/thread-config-card.html` | Standalone interaction prototype |
-
-The runtime has no third-party production package dependency. From `app/`:
-
-```powershell
+```sh
 npm test
+npm ci --ignore-scripts
+npx playwright install chromium
 npm run test:browser
 ```
 
-Browser checks and the screenshot script require Playwright and a Chromium browser. They accept `PLAYWRIGHT_MODULE` and `CHROMIUM_PATH` for an existing installation. Reproduce the images with `node scripts/capture-readme.cjs`; output goes to `app/output/playwright/readme/`.
-
-Contributions should preserve task isolation, default pass-through, explicit identity, and existing host permissions. Include focused verification for changed behavior and remove private data from examples and reports.
-
-## Privacy, license, and project notice
-
-Configuration and history may contain sensitive material. Keep task bindings, access URLs, credentials, generated runtime files, and logs out of commits. The service binds to loopback; treat the panel URL as private. Report security issues privately to the repository owner.
-
-This repository currently has no `LICENSE` file. Contact the owner to clarify permission before reuse or redistribution.
-
-ThreadBrief is an independent community project, not an official OpenAI product or an OpenAI-endorsed integration. Codex and OpenAI are trademarks of their respective owner.
-
-Official background: [Codex app server](https://learn.chatgpt.com/docs/app-server) · [MCP in Codex](https://learn.chatgpt.com/docs/extend/mcp)
+See [contributing](CONTRIBUTING.md) for fixture testing, a local Codex contract test and packaging. See the [changelog](CHANGELOG.md), [security guidance](SECURITY.md) and [MIT license](LICENSE).

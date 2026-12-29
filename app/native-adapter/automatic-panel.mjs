@@ -54,6 +54,17 @@ export function createAutomaticPanel({ rpc, registry, panelOrigin, onObservation
   const origin = localPanelOrigin(panelOrigin);
   const inFlight = new Map();
   const accepted = new Map();
+  const sessions = new Map();
+  const sessionFor = id => {
+    if (!sessions.has(id)) sessions.set(id, {});
+    return sessions.get(id);
+  };
+  const closed = threadId => Object.freeze({ threadId, status: 'ignored', accepted: false, visible: null, reason: 'THREAD_CLOSED' });
+  function close(threadId) {
+    sessions.delete(threadId);
+    accepted.delete(threadId);
+    inFlight.delete(threadId);
+  }
   const publish = (callback, value) => {
     // Evidence consumers are not awaited and cannot fail opening or the relay.
     if (typeof callback !== 'function') return;
@@ -91,23 +102,35 @@ export function createAutomaticPanel({ rpc, registry, panelOrigin, onObservation
     throw fail('CATALOG_LIMIT');
   }
 
-  async function attempt({ threadId, title }) {
+  const hasPanelTool = servers => servers?.some(server => server.name === 'codex_app'
+    && server.pluginId === NATIVE_PLUGIN && server.runtimeStatus === 'connected'
+    && server.toolNames.includes('open_in_codex'));
+
+  async function attempt({ threadId, title }, session, refreshedServers) {
     let outcome;
+    const current = () => sessions.get(threadId) === session;
     try {
       // Every observed task gets its own durable card, including tasks where
       // the native UI tool is unavailable or deliberately switched off.
       const record = await registry.register({ threadId, ...(title === undefined ? {} : { title }) });
       if (record?.threadId !== threadId || typeof record.token !== 'string' || !TOKEN.test(record.token)) throw fail('BINDING_INVALID');
-      const servers = await readCatalog(threadId);
-      publish(onCatalog, Object.freeze({ threadId, servers }));
-      const native = servers.find(server => server.name === 'codex_app'
-        && server.pluginId === NATIVE_PLUGIN && server.runtimeStatus === 'connected'
-        && server.toolNames.includes('open_in_codex'));
-      if (!native) {
+      if (!current()) return closed(threadId);
+      let servers = refreshedServers;
+      try { servers ??= await readCatalog(threadId); }
+      catch (error) {
+        session.awaitingTool = true;
+        if (current()) publish(onCatalog, Object.freeze({ threadId, servers: null }));
+        throw error;
+      }
+      if (!current()) return closed(threadId);
+      if (!refreshedServers) publish(onCatalog, Object.freeze({ threadId, servers }));
+      session.awaitingTool = !hasPanelTool(servers);
+      if (session.awaitingTool) {
         outcome = { threadId, status: 'unavailable', accepted: false, visible: null, reason: 'NATIVE_TOOL_UNAVAILABLE' };
       } else if (isToolAllowed && !await isToolAllowed({ threadId, server: 'codex_app', tool: 'open_in_codex' })) {
         outcome = { threadId, status: 'unavailable', accepted: false, visible: null, reason: 'TASK_CAPABILITY_DISABLED' };
       } else {
+        if (!current()) return closed(threadId);
         const result = rpcResult(await rpc.call('mcpServer/tool/call', {
           threadId, server: 'codex_app', tool: 'open_in_codex',
           _meta: { thread_id: threadId, threadId },
@@ -124,22 +147,27 @@ export function createAutomaticPanel({ rpc, registry, panelOrigin, onObservation
       // Never propagate or log tool output, token URLs, RPC bodies or error text.
       outcome = { threadId, status: 'failed', accepted: false, visible: null, reason: error?.[INTERNAL_REASON] || 'PANEL_REQUEST_FAILED' };
     }
+    if (!current()) return closed(threadId);
     const observation = Object.freeze(outcome);
     if (observation.accepted) accepted.set(threadId, observation);
     publish(onObservation, observation);
     return observation;
   }
 
-  function mount({ threadId, title } = {}) {
+  function requestMount({ threadId, title }, refreshedServers) {
     if (typeof threadId !== 'string' || !UUID.test(threadId)) {
       return Promise.resolve(Object.freeze({ status: 'ignored', accepted: false, visible: null, reason: 'INVALID_THREAD_ID' }));
     }
     if (accepted.has(threadId)) return Promise.resolve(accepted.get(threadId));
     if (inFlight.has(threadId)) return inFlight.get(threadId);
-    const pending = attempt({ threadId, title }).finally(() => { inFlight.delete(threadId); });
+    const pending = attempt({ threadId, title }, sessionFor(threadId), refreshedServers).finally(() => {
+      if (inFlight.get(threadId) === pending) inFlight.delete(threadId);
+    });
     inFlight.set(threadId, pending);
     return pending;
   }
+
+  function mount(request = {}) { return requestMount(request); }
 
   function observe({ method, response } = {}) {
     if (!LIFECYCLE.has(method) || !isRecord(response) || response.error != null) return false;
@@ -148,18 +176,30 @@ export function createAutomaticPanel({ rpc, registry, panelOrigin, onObservation
     // Do not take the preview field: it may contain private user message text.
     const title = typeof thread.name === 'string' && thread.name.length <= 500
       && !/[\u0000-\u001f\u007f]/u.test(thread.name) ? thread.name : undefined;
-    setImmediate(() => { void mount({ threadId: thread.id, title }); });
+    const session = sessionFor(thread.id);
+    setImmediate(() => { if (sessions.get(thread.id) === session) void mount({ threadId: thread.id, title }); });
     return true;
   }
 
-  async function refreshCatalog({ threadId, waitForObserver = false } = {}) {
+  async function refreshCatalog({ threadId, waitForObserver = false, force = false } = {}) {
     if (!UUID.test(threadId || '')) return false;
+    const session = sessionFor(threadId);
     try {
-      const observation = Object.freeze({ threadId, servers: await readCatalog(threadId) });
+      let servers;
+      try { servers = await readCatalog(threadId); } catch { servers = null; }
+      if (sessions.get(threadId) !== session) return false;
+      const observation = Object.freeze({ threadId, servers, force });
       if (waitForObserver && onCatalog) await onCatalog(observation);
       else publish(onCatalog, observation);
-      return true;
+      // A host plugin can connect after the lifecycle response. Reuse the
+      // fresh catalog once, and still apply the task gate before calling it.
+      // A refresh alone must never turn an unobserved task into a mount.
+      if (session.awaitingTool && sessions.get(threadId) === session && hasPanelTool(servers)) {
+        session.awaitingTool = false;
+        await requestMount({ threadId }, servers);
+      }
+      return servers !== null;
     } catch { return false; }
   }
-  return { mount, observe, refreshCatalog };
+  return { mount, observe, refreshCatalog, close };
 }
