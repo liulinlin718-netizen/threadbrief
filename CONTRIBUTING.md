@@ -48,6 +48,8 @@ Keep root and app manifests, the lockfile, [runtime version](app/lib/version.mjs
 
 After committing a clean Git checkout, `npm run package` produces a ZIP and SHA-256 file in `dist/` from the committed tree. Extract the archive to a separate folder and test startup, backup, restore and shutdown without installing dependencies. Keep the previous version and a separate private backup until the upgrade is verified.
 
+The packager uses UTC for ZIP timestamps and LF for text unless `.gitattributes` specifies otherwise. Windows launchers keep CRLF. CI repeats the build with different timezone and Git settings. A different existing file causes the build to stop. Keep each ZIP with its own checksum, since GitHub's automatic source download uses a different archive layout.
+
 ## 中文贡献说明
 
 在项目根目录运行上述检查。Node 测试使用临时数据，浏览器测试和截图需要 Playwright。Windows 桥接和宿主测试请使用独立安装副本。每次涉及任务隔离的改动都要包含未修改的对照线程，并确认不写全局配置。界面变化需更新双语说明和示例截图。提交前检查暂存区，排除私有数据、地址、日志和本机产物。

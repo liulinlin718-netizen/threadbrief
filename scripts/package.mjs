@@ -7,7 +7,11 @@ import { version } from '../app/lib/version.mjs';
 import { checkReleaseContent, checkReleasePath, checkReleaseMetadata, checkRequiredFiles } from './release-files.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const git = (...args) => execFileSync('git', args, { cwd: root, windowsHide: true, maxBuffer: 48 * 1024 * 1024 });
+const git = (...args) => execFileSync('git', args, {
+  cwd: root, windowsHide: true, maxBuffer: 48 * 1024 * 1024,
+  // Git writes local DOS timestamps into ZIP headers. Scope UTC to the child.
+  env: { ...process.env, TZ: 'UTC0' },
+});
 const line = (...args) => git(...args).toString('utf8').trim();
 
 function scan(ref) {
@@ -61,7 +65,9 @@ async function release() {
   if (!(await lstat(destination)).isDirectory()) throw new Error('dist must be a local directory');
   const name = 'threadbrief-' + version;
   const zip = name + '.zip';
-  const archive = git('archive', '--format=zip', '--prefix=' + name + '/', ref);
+  // Honor explicit CRLF rules for Windows entry points and use LF elsewhere.
+  const archive = git('-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+    'archive', '--format=zip', '--prefix=' + name + '/', ref);
   const sha256 = createHash('sha256').update(archive).digest('hex');
   // Do not truncate an existing file reached through a symbolic/hard link.
   for (const [file, data] of [[zip, archive], [zip + '.sha256', Buffer.from(sha256 + '  ' + zip + '\n')]]) {

@@ -66,6 +66,15 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm run package
+      - name: Check identical ZIP under different timezone and Git line endings
+        env:
+          TZ: Asia/Shanghai
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'true'
+          GIT_CONFIG_KEY_1: core.eol
+          GIT_CONFIG_VALUE_1: crlf
+        run: npm run package
       - name: Verify and run the source archive without npm install
         working-directory: dist
         run: |
