@@ -20,7 +20,7 @@ const registration = register(['app-server']);
 const key = 'C:\\<session-flags>\\config.toml:pre_tool_use:0:0';
 const hook = extra => ({ key, eventName: 'preToolUse', handlerType: 'command', command: registration.command,
   source: 'sessionFlags', currentHash: registration.expectedHash, matcher: registration.matcher,
-  async: false, timeoutSec: 5, ...extra });
+  async: false, timeoutSec: 12, ...extra });
 const inventory = hooks => ({ data: [{ cwd: 'D:\\project', hooks: hooks ?? [hook()] }] });
 const request = (config, method = 'thread/resume') => ({ id: 42, method, params: { threadId: 'fixture',
   model: 'host-model', sandbox: 'read-only', approvalPolicy: 'on-request', input: ['original'],
@@ -35,12 +35,12 @@ test('registration appends no files, preserves original argv and quotes the thre
   assert.deepEqual(result.args.slice(2), args);
   assert.equal(result.args[0], '-c');
   assert.match(result.args[1], /^hooks\.PreToolUse=\[\{matcher="mcp__\.\*",hooks=\[/u);
-  assert.match(result.args[1], /timeout=5/u);
+  assert.match(result.args[1], /timeout=12\}/u);
   if (process.platform === 'win32') {
     assert.equal(result.command, "& 'F:\\node.exe' 'D:\\Thread''s Brief\\tool-policy-hook.mjs' 'D:\\Thread Brief\\runtime-config.json'");
   } else assert.match(result.command, /Thread'"'"'s Brief/u);
   assert.equal(result.expectedHash, `sha256:${createHash('sha256').update(stableSerialize({
-    event_name: 'pre_tool_use', hooks: [{ async: false, command: result.command, timeout: 5, type: 'command' }], matcher: 'mcp__.*',
+    event_name: 'pre_tool_use', hooks: [{ async: false, command: result.command, timeout: 12, type: 'command' }], matcher: 'mcp__.*',
   })).digest('hex')}`);
 });
 
@@ -119,7 +119,7 @@ test('already matching own trust is ready without changing message identity', ()
 test('trust requires the exact backend-observed identity and normalized current hash', () => {
   for (const extra of [{ command: 'different' }, { matcher: '.*' }, { source: 'user' }, { eventName: 'postToolUse' },
     { handlerType: 'mcpTool' }, { currentHash: `sha256:${'0'.repeat(64)}` }, { currentHash: 'invalid' },
-    { async: true }, { timeoutSec: 10 }, { key: '__proto__' }]) {
+    { async: true }, { timeoutSec: 5 }, { timeoutSec: 10 }, { key: '__proto__' }]) {
     const message = request(undefined);
     const result = trust(message, inventory([hook(extra)]));
     assert.equal(result.ready, false, JSON.stringify(extra));
@@ -171,7 +171,7 @@ const registerBoth = (args = ['app-server']) => prepareToolPolicyHookArgs({ args
 const promptKey = 'C:\\<session-flags>\\config.toml:user_prompt_submit:0:0';
 const promptMetadata = (reg, extra = {}) => ({ key: promptKey, eventName: 'userPromptSubmit', handlerType: 'command',
   command: reg.promptHook.command, source: 'sessionFlags', sourcePath: 'C:\\<session-flags>\\config.toml',
-  matcher: null, currentHash: reg.promptHook.expectedHash, async: false, timeoutSec: 5, additionalContextLimit: 0, ...extra });
+  matcher: null, currentHash: reg.promptHook.expectedHash, async: false, timeoutSec: 12, additionalContextLimit: 0, ...extra });
 
 test('optional prompt hook adds a matcher-free definition and the exact normalized event hash', () => {
   const reg = registerBoth();
@@ -182,14 +182,14 @@ test('optional prompt hook adds a matcher-free definition and the exact normaliz
   assert.equal(reg.args[2], '-c');
   assert.match(reg.args[3], /^hooks\.UserPromptSubmit=\[\{hooks=/u);
   assert.doesNotMatch(reg.args[3], /matcher/u);
-  assert.match(reg.args[3], /additionalContextLimit=0/u);
+  assert.match(reg.args[3], /timeout=12,additionalContextLimit=0/u);
   assert.doesNotMatch(reg.args[1], /additionalContextLimit/u);
   assert.equal(reg.promptHook.enabled, true);
   assert.equal(reg.promptHook.eventName, 'userPromptSubmit');
   assert.equal(reg.promptHook.matcher, null);
   assert.equal(reg.promptHook.additionalContextLimit, 0);
   assert.equal(reg.promptHook.expectedHash, `sha256:${createHash('sha256').update(stableSerialize({
-    event_name: 'user_prompt_submit', hooks: [{ additionalContextLimit: 0, async: false, command: reg.promptHook.command, timeout: 5, type: 'command' }],
+    event_name: 'user_prompt_submit', hooks: [{ additionalContextLimit: 0, async: false, command: reg.promptHook.command, timeout: 12, type: 'command' }],
   })).digest('hex')}`);
   assert.equal(Object.hasOwn(registration, 'promptHook'), false);
 });
@@ -241,7 +241,7 @@ test('a missing or mismatched configured prompt hook cannot yield partial trust 
   const reg = registerBoth();
   for (const hooks of [[hook()], [hook(), promptMetadata(reg, { currentHash: `sha256:${'a'.repeat(64)}` })],
     [hook(), promptMetadata(reg, { source: 'user' })], [hook(), promptMetadata(reg, { matcher: '.*' })],
-    [hook(), promptMetadata(reg, { async: true })]]) {
+    [hook(), promptMetadata(reg, { timeoutSec: 5 })], [hook(), promptMetadata(reg, { async: true })]]) {
     const message = request(undefined), result = trust(message, inventory(hooks), reg);
     assert.equal(result.ready, false);
     assert.equal(result.changed, false);

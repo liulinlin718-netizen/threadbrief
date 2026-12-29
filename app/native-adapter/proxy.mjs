@@ -103,6 +103,8 @@ if (!serverMode) {
   const promptHookTasks = new Set();
   const trustedHookSources = new Set();
   const catalogRefreshedAt = new Map();
+  const pendingServerRefresh = new Map();
+  const lastServerRefresh = new Map();
   const checkedPolicy = new Map();
   const latestCatalogRead = new Map();
   const closedTasks = new Set();
@@ -127,13 +129,27 @@ if (!serverMode) {
     taskEvidence.set(threadId, value);
     diagnostics.enqueue(`evidence:${threadId}`, () => evidenceWriter(config.nativeEvidenceDirectory, scopeForThread(threadId), value));
   };
-  const refreshCatalog = (threadId, { force = false } = {}) => {
-    if (!automaticPanel || closedTasks.has(threadId) || (!force && Date.now() - (catalogRefreshedAt.get(threadId) || 0) < 20_000)) return;
+  const refreshCatalog = (threadId, { force = false, serverChanged = false } = {}) => {
+    if (!automaticPanel || closedTasks.has(threadId) || (!force && !serverChanged && Date.now() - (catalogRefreshedAt.get(threadId) || 0) < 20_000)) return;
     // Coalesce requests and rate-limit failures too; never retry on every turn.
     catalogRefreshedAt.set(threadId, Date.now());
     catalogs.enqueue(threadId, async () => {
       if (!closedTasks.has(threadId)) await automaticPanel.refreshCatalog({ threadId, waitForObserver: true, force });
     });
+  };
+  // A task can be observed before its MCP servers expose tools. Batch a
+  // burst of status changes without blocking turns, reopening a closed task,
+  // or forcing a new scan of skills and installed apps on every notification.
+  const serverChanged = threadId => {
+    if (!automaticPanel || !taskCwds.has(threadId) || closedTasks.has(threadId) || pendingServerRefresh.has(threadId)) return;
+    const wait = Math.max(350, (lastServerRefresh.get(threadId) || 0) + 2000 - Date.now());
+    const timer = setTimeout(() => {
+      pendingServerRefresh.delete(threadId);
+      lastServerRefresh.set(threadId, Date.now());
+      refreshCatalog(threadId, { serverChanged: true, force: invalidatedSkills.has(threadId) });
+    }, Math.min(2000, wait));
+    timer.unref();
+    pendingServerRefresh.set(threadId, timer);
   };
   if (integrationEnabled) {
     try {
@@ -424,7 +440,9 @@ if (!serverMode) {
       const usage = observedUsage(message.params);
       if (usage) await updateEvidence(message.params.threadId, { usage });
     }
-    if (['skills/changed', 'mcpServer/startupStatus/updated', 'mcpServer/oauthLogin/completed', 'app/list/updated'].includes(message.method)) {
+    if (message.method === 'mcpServer/startupStatus/updated' && message.params?.threadId) {
+      if (message.params.status !== 'starting') serverChanged(message.params.threadId);
+    } else if (['skills/changed', 'mcpServer/startupStatus/updated', 'mcpServer/oauthLogin/completed', 'app/list/updated'].includes(message.method)) {
       const target = message.params?.threadId;
       for (const threadId of taskCwds.keys()) if (!target || target === threadId) {
         if (message.method === 'skills/changed') {
@@ -439,6 +457,9 @@ if (!serverMode) {
     if (message.method === 'thread/closed') {
       const threadId = message.params?.threadId;
       closedTasks.add(threadId); catalogs.cancel(threadId);
+      clearTimeout(pendingServerRefresh.get(threadId));
+      pendingServerRefresh.delete(threadId);
+      lastServerRefresh.delete(threadId);
       turnContext.close(threadId);
       invalidatedSkills.delete(threadId);
       automaticPanel?.close(threadId);
@@ -506,6 +527,8 @@ if (!serverMode) {
   const shutdown = async code => {
     if (stopped) return;
     stopped = true; clearInterval(heartbeat);
+    for (const timer of pendingServerRefresh.values()) clearTimeout(timer);
+    pendingServerRefresh.clear();
     catalogs.close();
     internalRpc?.close();
     await writeStatus().catch(() => {});

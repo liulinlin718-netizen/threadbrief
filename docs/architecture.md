@@ -39,7 +39,9 @@ A default card preserves ordinary turn input. The optional adapter itself still 
 | Plugins | `plugin/installed` for the task working directory | Pause managed skill and MCP children while retaining their individual choices. |
 | Apps | `app/installed` plus verified `codex_apps` tool metadata | Permit a per-app switch only when the host identifies the tool owner. |
 
-The adapter performs catalog reads in the background and coalesces repeated requests. It checks active tasks on a heartbeat and listens for host changes. A failed category can keep previous same-task entries marked as unknown. A successful empty result clears the category. A stale skill is never read as a fresh file. Catalog snapshots support up to 512 items. An oversized result marks the affected categories incomplete.
+The adapter performs catalog reads in the background. The heartbeat checks active tasks. When an MCP server finishes starting, the adapter groups notifications for the same task over 350 ms and schedules at most one extra refresh every two seconds. If the desktop tool appeared late, the card can open without another message. Closing a task cancels its pending refresh.
+
+A failed category can keep previous same-task entries marked as unknown. A successful empty result clears the category. A stale skill is never read as a fresh file. Catalog snapshots support up to 512 items. An oversized result marks the affected categories incomplete.
 
 The adapter adds its own verified hooks only where compatible with host settings. Existing conflicting definitions or disabled hook state can limit coverage. Supported paths can use a process-local MCP gateway or task resume settings when the hook path is unavailable. Direct host actions, alternate transports, built-in tools, manual calls to skills and unsupported plugin entry points can remain outside these controls. A missing or ambiguous mapping may prevent a call in the edited task. Use the host's own permission and sandbox controls for security.
 

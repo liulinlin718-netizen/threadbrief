@@ -7,6 +7,9 @@ const reserved = new Set(['__proto__', 'prototype', 'constructor']);
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 8192
   && !/[\u0000-\u001f\u007f]/u.test(value) && !reserved.has(value);
 const matcher = 'mcp__.*';
+// Includes PowerShell and Node startup. Concurrent desktop tasks may take
+// over five seconds on a busy Windows host. This is a ceiling, never a delay.
+const hookTimeoutSeconds = 12;
 
 function parseKey(key) {
   const parts = [];
@@ -55,9 +58,9 @@ function ownHook({ nodeExecutable, hookFile, runtimeConfigFile, configEvent, eve
   const commandWindows = `& ${words.map(windowsQuote).join(' ')}`;
   const command = process.platform === 'win32' ? commandWindows : words.map(shellQuote).join(' ');
   const limit = additionalContextLimit === undefined ? {} : { additionalContextLimit };
-  const definition = `hooks.${configEvent}=[{${match === null ? '' : `matcher=${JSON.stringify(match)},`}hooks=[{type="command",command=${JSON.stringify(command)},commandWindows=${JSON.stringify(commandWindows)},timeout=5${additionalContextLimit === undefined ? '' : `,additionalContextLimit=${additionalContextLimit}`}}]}]`;
+  const definition = `hooks.${configEvent}=[{${match === null ? '' : `matcher=${JSON.stringify(match)},`}hooks=[{type="command",command=${JSON.stringify(command)},commandWindows=${JSON.stringify(commandWindows)},timeout=${hookTimeoutSeconds}${additionalContextLimit === undefined ? '' : `,additionalContextLimit=${additionalContextLimit}`}}]}]`;
   const expectedHash = `sha256:${createHash('sha256').update(stableSerialize({ event_name: hashEvent,
-    hooks: [{ ...limit, async: false, command, timeout: 5, type: 'command' }], ...(match === null ? {} : { matcher: match }) })).digest('hex')}`;
+    hooks: [{ ...limit, async: false, command, timeout: hookTimeoutSeconds, type: 'command' }], ...(match === null ? {} : { matcher: match }) })).digest('hex')}`;
   return { definition, command, eventName, matcher: match, expectedHash, ...limit };
 }
 
@@ -177,7 +180,7 @@ export function prepareToolPolicyTrust({ message, inventory, registration } = {}
           || hook.command !== expected.command || (hook.matcher ?? null) !== expected.matcher) continue;
         if (!text(hook.key) || hook.currentHash !== expected.expectedHash
           || (hook.async !== undefined && hook.async !== false)
-          || (hook.timeoutSec !== undefined && hook.timeoutSec !== 5)
+          || (hook.timeoutSec !== undefined && hook.timeoutSec !== hookTimeoutSeconds)
           || (expected.eventName === 'userPromptSubmit' && hook.additionalContextLimit !== 0)) return no('HOOK_IDENTITY_MISMATCH');
         found.set(hook.key, hook);
       }

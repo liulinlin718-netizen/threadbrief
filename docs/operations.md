@@ -32,6 +32,8 @@ powershell.exe -NoProfile -File .\app\Start-ThreadBrief-Codex.ps1 -ValidateOnly
 
 启动器仅向新进程传递 `CODEX_CLI_PATH`。它不接管正在运行的桌面端。完整的项目技能链接和移除命令见[中文介绍](../README.zh-CN.md)。
 
+当多个子任务一起启动时，Windows 创建钩子进程可能带来额外等待。ThreadBrief 的同步钩子最多等待 12 秒，完成后立即返回。若卡片报告钩子失败，请先核对宿主状态。工具开关无法替代 Codex 的权限和沙箱设置。只需要本地管理预设时，可使用 `Start-Panel.cmd` 避免加载钩子。
+
 ## 备份、升级与恢复
 
 **升级前** 先结束使用桥接的会话，停止面板。下列命令每行分别执行。备份是明文私有文件，应另存到安全目录。已存在的备份不会被覆盖。
@@ -69,6 +71,8 @@ node app/cli.mjs stop
 A fresh installation can be named with `node app/cli.mjs init --host local --account work` before first launch. Existing bindings are protected. The account name is a local namespace. Use separate folders across accounts.
 
 ## Windows setup and troubleshooting
+
+Synchronous hooks add process startup time, particularly with many concurrent Windows tasks. Each ThreadBrief hook returns when it finishes, with a 12-second timeout. If a hook fails, check the card's connection details before relying on its preferences. Use Codex permissions and sandbox settings for access control. Standalone mode runs without these hooks.
 
 Run `Setup-ThreadBrief.cmd` or the two PowerShell commands above. Setup validates the installed desktop application, CLI allowlist and local bridge. `validation=passed` checks files. `launchAllowed=false` can simply mean that Codex is open. Finish your work, exit Codex completely, then use `Start-ThreadBrief.cmd`. Use the normal Codex icon after exiting to return to the ordinary launch path.
 

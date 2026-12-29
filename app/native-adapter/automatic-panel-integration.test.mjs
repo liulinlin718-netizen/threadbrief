@@ -24,6 +24,12 @@ const fs = require('node:fs');
 let pending = Buffer.alloc(0);
 const native = {name:'codex_app',pluginId:'codex-app-tools@openai-bundled',runtimeStatus:'connected',tools:{open:{name:'open_in_codex',inputSchema:{neverPersist:'schema sentinel'}}}};
 const notes = {name:'fixture-notes',pluginId:null,runtimeStatus:'connected',tools:{read:{name:'read_note',inputSchema:{neverPersist:'schema sentinel'}}}};
+const connected = new Set();
+function notify(method, params) {
+  const bytes = JSON.stringify({method,params})+'\n';
+  fs.appendFileSync(process.env.FIXTURE_EXPECTED_OUTPUT,bytes);
+  process.stdout.write(bytes);
+}
 function answer(frame) {
   if(frame.method==='mcpServerStatus/list' && fs.existsSync(process.env.FIXTURE_HOLD_CATALOG) && !fs.existsSync(process.env.FIXTURE_RELEASE_CATALOG)) {
     setTimeout(()=>answer(frame),20); return;
@@ -35,7 +41,15 @@ function answer(frame) {
     case 'thread/read': result={thread:{id:frame.params.threadId,cwd:process.env.FIXTURE_TASK_CWD,status:{type:'idle'}}}; break;
     case 'turn/start': result={turn:{id:'fixture-turn-'+frame.id,status:'inProgress',items:[],error:null}}; break;
     case 'turn/interrupt': result={}; break;
-    case 'mcpServerStatus/list': result={data:[native,notes],nextCursor:null}; break;
+    case 'fixture/connect': {
+      const {threadId, close} = frame.params;
+      notify('mcpServer/startupStatus/updated',{threadId,name:native.name,status:'starting'});
+      connected.add(threadId);
+      for(let i=0;i<8;i++)notify('mcpServer/startupStatus/updated',{threadId,name:native.name,status:'ready'});
+      if(close)notify('thread/closed',{threadId});
+      result={}; break;
+    }
+    case 'mcpServerStatus/list': result={data:process.env.FIXTURE_DELAY_PANEL==='true'&&!connected.has(frame.params.threadId)?[notes]:[native,notes],nextCursor:null}; break;
     case 'mcpServer/tool/call': result={isError:false,content:[{type:'text',text:JSON.stringify({status:'queued',threadId:frame.params.threadId})}]}; break;
     case 'skills/list': result={data:[{cwd:frame.params.cwds[0],skills:[{name:'fixture-skill',path:process.env.FIXTURE_TASK_CWD+'/fixture-skill/SKILL.md',enabled:true}],errors:[]}]}; break;
     case 'config/read': result={config:{...(process.env.FIXTURE_GATEWAY==='true'?{mcp_servers:{'fixture-notes':{command:process.execPath,args:['fixture-entry'],env:{PRESERVED:'yes'}}}}:{}),skills:{config:[{path:process.env.FIXTURE_TASK_CWD+'/sibling/SKILL.md',enabled:false}]}},origins:{},layers:[{name:{type:'user'},version:'fixture-1',config:{skills:{config:[{path:process.env.FIXTURE_TASK_CWD+'/sibling/SKILL.md',enabled:false}]}}}]}; break;
@@ -71,7 +85,7 @@ async function until(check, description, timeout = 6000) {
   assert.fail(typeof description === 'function' ? description() : description);
 }
 
-async function fixture(t, { gateway = false } = {}) {
+async function fixture(t, { gateway = false, delayPanel = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'threadbrief-automatic-panel-'));
   const nativeDirectory = join(root, 'app', 'native-adapter');
   const libDirectory = join(root, 'app', 'lib');
@@ -109,7 +123,7 @@ async function fixture(t, { gateway = false } = {}) {
     cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, THREADBRIEF_LAUNCH_KIND: 'desktop-threadbrief', THREADBRIEF_NATIVE_MOUNT_PROBE: '',
       FIXTURE_CAPTURE: capture, FIXTURE_EXPECTED_OUTPUT: expectedOutput, FIXTURE_TASK_CWD: taskCwd, FIXTURE_GATEWAY: String(gateway),
-      FIXTURE_HOLD_CATALOG: join(root, 'hold-catalog'), FIXTURE_RELEASE_CATALOG: join(root, 'release-catalog') },
+      FIXTURE_DELAY_PANEL: String(delayPanel), FIXTURE_HOLD_CATALOG: join(root, 'hold-catalog'), FIXTURE_RELEASE_CATALOG: join(root, 'release-catalog') },
   });
   const stdout = [], stderr = [];
   child.stdout.on('data', bytes => stdout.push(bytes));
@@ -194,6 +208,24 @@ async function fixture(t, { gateway = false } = {}) {
     },
   };
 }
+
+test('late MCP discovery refreshes only the open task, coalesces bursts and queues one panel', async t => {
+  const f = await fixture(t, { delayPanel: true });
+  for (const [id, threadId] of [[1, A], [2, B]]) {
+    await f.send({ id, method: 'thread/resume', params: { threadId, cwd: f.taskCwd } });
+    await until(async () => (await f.readEvidence(threadId))?.evidence?.catalog?.some(item => item.kind === 'app'), 'Initial discovery did not complete');
+  }
+  const requests = async method => (await f.rawFrames()).filter(frame => frame.value.method === method).map(frame => frame.value.params.threadId);
+  assert.deepEqual(await requests('mcpServerStatus/list'), [A, B]);
+  assert.deepEqual(await requests('mcpServer/tool/call'), []);
+  await f.send({ id: 3, method: 'fixture/connect', params: { threadId: B, close: true } });
+  await f.send({ id: 4, method: 'fixture/connect', params: { threadId: A } });
+  const observed = await f.mounted(A);
+  assert.ok(observed.evidence.catalog.some(item => item.kind === 'mcp' && item.name === 'codex_app'));
+  assert.deepEqual(await requests('mcpServerStatus/list'), [A, B, A]);
+  assert.deepEqual(await requests('mcpServer/tool/call'), [A]);
+  await f.finish();
+});
 
 test('slow live catalog stays off the turn path and does not hold another task cancellation', async t => {
   const f = await fixture(t);
