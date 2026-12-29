@@ -95,23 +95,42 @@ New-Item -ItemType Directory -Force -Path $rollbackDirectory | Out-Null
 $previousBridge = Join-Path $rollbackDirectory 'threadbrief-codex.exe'
 $previousConfig = Join-Path $rollbackDirectory 'runtime-config.json'
 function Publish-ThreadBriefFile([string]$SourceFile, [string]$OutputFile, [string]$BackupFile) {
-  # Windows PowerShell 5.1 coerces a null string to an invalid empty path.
-  if ([IO.File]::Exists($OutputFile)) { [IO.File]::Replace($SourceFile, $OutputFile, $BackupFile) }
-  else { [IO.File]::Move($SourceFile, $OutputFile) }
+  # A scanner can briefly deny delete sharing on a newly compiled binary.
+  # Keep the same atomic operation on retries. Never remove an installed file.
+  $replace = [IO.File]::Exists($OutputFile)
+  $wait = 40
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    try {
+      if ($replace) { [IO.File]::Replace($SourceFile, $OutputFile, $BackupFile) }
+      else { [IO.File]::Move($SourceFile, $OutputFile) }
+      return
+    } catch {
+      $cause = $_.Exception.GetBaseException()
+      $code = $cause.HResult -band 0xFFFF
+      if ($cause -isnot [IO.IOException] -or $code -notin @(32,33) -or $watch.ElapsedMilliseconds -ge 4000 -or
+        -not [IO.File]::Exists($SourceFile) -or [IO.File]::Exists($OutputFile) -ne $replace) { throw }
+      Start-Sleep -Milliseconds $wait
+      $wait = [Math]::Min(320, $wait * 2)
+    }
+  }
+}
+function Publish-ThreadBriefPair([string]$Bridge, [string]$Config, [string]$BridgeFile, [string]$ConfigFile, [string]$OldBridge, [string]$OldConfig) {
+  $hadBridge = [IO.File]::Exists($BridgeFile)
+  Publish-ThreadBriefFile $Bridge $BridgeFile $OldBridge
+  try { Publish-ThreadBriefFile $Config $ConfigFile $OldConfig }
+  catch {
+    if ($hadBridge) { Publish-ThreadBriefFile $OldBridge $BridgeFile $Bridge }
+    else { [IO.File]::Move($BridgeFile, $Bridge) }
+    throw
+  }
 }
 try {
   & $compiler /nologo /target:exe /optimize+ /reference:System.Web.Extensions.dll "/out:$temporary" (Join-Path $adapterRoot 'CliBridge.cs')
   if ($LASTEXITCODE -ne 0) { throw 'Native adapter compilation failed.' }
   $settings.bridgeSha256 = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
   [IO.File]::WriteAllText($configTemp, ($settings | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
-  $hadBridge = [IO.File]::Exists($outputExecutable)
-  Publish-ThreadBriefFile $temporary $outputExecutable $previousBridge
-  try { Publish-ThreadBriefFile $configTemp $configFile $previousConfig }
-  catch {
-    if ($hadBridge) { [IO.File]::Replace($previousBridge, $outputExecutable, $temporary) }
-    else { [IO.File]::Move($outputExecutable, $temporary) }
-    throw
-  }
+  Publish-ThreadBriefPair $temporary $configTemp $outputExecutable $configFile $previousBridge $previousConfig
 } finally {
   foreach ($file in @($temporary, $configTemp)) {
     if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }

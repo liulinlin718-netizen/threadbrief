@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +12,51 @@ const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'
 const unavailablePowerShell = process.platform !== 'win32' ? 'Windows PowerShell 5.1 requires Windows' : !existsSync(powershell) && 'Windows PowerShell 5.1 is not installed';
 const psLiteral = value => `'${value.replaceAll("'", "''")}'`;
 function ps(...args) {
-  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', ...args], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', ...args], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
   assert.ifError(result.error); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout.trim());
 }
+
+test('Windows setup retries a locked bridge and restores the pair after a configuration failure', { skip: unavailablePowerShell }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'threadbrief-upgrade-'));
+  t.after(async () => {
+    assert.equal(path.dirname(root), path.resolve(tmpdir()));
+    assert.ok(path.basename(root).startsWith('threadbrief-upgrade-'));
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const builder = fileURLToPath(new URL('./Build-Bridge.ps1', import.meta.url));
+  const result = ps('-Command', `
+    $ErrorActionPreference = 'Stop'
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile(${psLiteral(builder)}, [ref]$tokens, [ref]$errors)
+    foreach ($name in @('Publish-ThreadBriefFile','Publish-ThreadBriefPair')) {
+      $entry = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $false)
+      . ([scriptblock]::Create($entry.Extent.Text))
+    }
+    $files = @('new-bridge','new-config','bridge','config','old-bridge','old-config') | ForEach-Object { Join-Path ${psLiteral(root)} $_ }
+    $b, $c, $target, $config, $previous, $oldConfig = $files
+    foreach ($item in @($target,$config)) { [IO.File]::WriteAllText($item,'original') }
+    foreach ($item in @($b,$c)) { [IO.File]::WriteAllText($item,'replacement') }
+    $script:attempts = 0
+    $script:held = [IO.File]::Open($target,'Open','Read','Read')
+    # Use a real file lock. Release it precisely when the retry path waits.
+    function Start-Sleep([int]$Milliseconds) {
+      $script:attempts++
+      if ([IO.File]::ReadAllText($target) -ne 'original') { throw 'Lost original during sharing conflict' }
+      $script:held.Dispose()
+    }
+    try { Publish-ThreadBriefPair @files } finally { $script:held.Dispose() }
+    $first = @($target,$config,$previous,$oldConfig) | ForEach-Object { [IO.File]::ReadAllText($_) }
+    [IO.File]::WriteAllText($b,'unpaired')
+    $failed = $false
+    try { Publish-ThreadBriefPair @files } catch { $failed = $true }
+    $second = @($target,$config) | ForEach-Object { [IO.File]::ReadAllText($_) }
+    [ordered]@{ first=$first; second=$second; failed=$failed; attempts=$script:attempts } | ConvertTo-Json -Compress
+  `);
+  assert.equal(result.attempts, 1);
+  assert.deepEqual(result.first, ['replacement', 'replacement', 'original', 'original']);
+  assert.equal(result.failed, true);
+  assert.deepEqual(result.second, ['replacement', 'replacement']);
+});
 
 test('configured Windows installation reports read-only launch preflight', { skip: unavailablePowerShell }, t => {
   const runtimeFile = fileURLToPath(new URL('./runtime-config.json', import.meta.url));

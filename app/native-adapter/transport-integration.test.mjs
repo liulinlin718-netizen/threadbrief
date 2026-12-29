@@ -77,7 +77,12 @@ async function fixture(t) {
   };
 }
 
-async function run(f, bytes, { args = ['app-server'], executable = 'node', environment = {}, keepInputOpen = false, timeoutMs = 5000 } = {}) {
+// Cold starting PowerShell/.NET and two Node processes on a busy Windows
+// runner can consume the whole 5s relay deadline before the backend exists.
+// Keep the independent stall test and the post-start output limit below.
+const startupMs = process.platform === 'win32' ? 10000 : 3000;
+const relayMs = 5000;
+async function run(f, bytes, { args = ['app-server'], executable = 'node', environment = {}, keepInputOpen = false, timeoutMs = startupMs + relayMs } = {}) {
   const command = executable === 'shim' ? f.shim : process.execPath;
   assert.ok(command, 'The compiled bridge is required for this case');
   const argv = executable === 'shim' ? args : [join(f.nativeDirectory, 'proxy.mjs'), ...args];
@@ -126,6 +131,11 @@ async function run(f, bytes, { args = ['app-server'], executable = 'node', envir
       if (timedOut) return;
       try {
         const timeline = [...phases, ...(await readPhases()).map(({phase,at}) => ({phase,ms:at-started}))].sort((a,b)=>a.ms-b.ms);
+        const ready = timeline.find(item => item.phase === 'backend-ready');
+        const first = timeline.find(item => item.phase === 'first-output');
+        if (ready && first && !environment.FIXTURE_RELEASE) {
+          assert.ok(first.ms - ready.ms <= relayMs, 'Relay did not produce output within 5s of backend readiness');
+        }
         if (process.env.THREADBRIEF_TEST_TIMING) process.stdout.write(`# transport ${executable}: ${JSON.stringify(timeline)}\n`);
         resolve({ code, signal, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr).toString('utf8'), phases: timeline });
       } catch (error) { reject(error); }
@@ -217,7 +227,7 @@ fs.writeFileSync(process.env.FIXTURE_CAPTURE,JSON.stringify({pid:process.pid}));
 fs.appendFileSync(process.env.FIXTURE_TRACE,JSON.stringify({phase:'backend-ready',pid:process.pid,at:Date.now()})+'\n');
 setInterval(()=>{},1000);
 `);
-  await assert.rejects(run(f, Buffer.alloc(0)), /within 5 seconds; phases=.*backend-ready/u);
+  await assert.rejects(run(f, Buffer.alloc(0), { timeoutMs: relayMs }), /within 5 seconds; phases=.*backend-ready/u);
   const { pid } = JSON.parse(await readFile(f.env.FIXTURE_CAPTURE, 'utf8'));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'A fixture backend survived timeout cleanup');
 });
@@ -258,7 +268,8 @@ lines.on('close',()=>process.stdout.write('',()=>process.exit(0)));
   let proxyPid;
   try {
     child.stdin.write(JSON.stringify({ id: 1, method: 'initialize', params: { clientInfo: { name: 'fixture', version: '1' } } }) + '\n');
-    for (let i = 0; i < 100 && !received.has(1); i += 1) await delay(30);
+    const startedBy = Date.now() + startupMs + relayMs;
+    while (Date.now() < startedBy && !received.has(1)) await delay(30);
     if (!received.has(1)) assert.fail(`Interactive initialize reply did not arrive without EOF: ${await failureDetail()}`);
     child.stdin.write(JSON.stringify(request()) + '\n');
     for (let i = 0; i < 100 && !received.has(17); i += 1) await delay(30);
@@ -312,23 +323,21 @@ process.stdin.on('end',()=>{
   const frame=JSON.parse(bytes.toString('utf8').trim());
   const send=()=>process.stdout.write(JSON.stringify({id:frame.id,result:{turn:{id:'fixture-delayed-turn',status:'inProgress',items:[],error:null}}})+'\n',()=>{phase('backend-output-flushed');process.exit(0);});
   if(!process.env.FIXTURE_RELEASE){send();return;}
-  // This response deliberately waits for another bridge, whose own bounded
-  // run can take five seconds, plus the intervening profile/receipt writes.
-  const deadline=Date.now()+10000;
+  // This response deliberately waits for a complete second bridge run.
+  const deadline=Date.now()+Number(process.env.FIXTURE_RELEASE_MS);
   const timer=setInterval(()=>{if(fs.existsSync(process.env.FIXTURE_RELEASE)){clearInterval(timer);send();}else if(Date.now()>deadline){clearInterval(timer);process.exit(5);}},10);
 });
 `);
   const release = join(f.root, 'release-older');
   const oldCapture = join(f.root, 'old-capture.bin');
-  // Only this deliberately blocked older bridge gets a larger outer budget:
-  // startup/capture, the newer bridge's normal 5s run, release and output drain.
-  // Its backend still independently fails after a bounded 10s release wait.
-  const old = run(f, Buffer.from(JSON.stringify(request()) + '\n'), { timeoutMs: 15000,
-    environment: { FIXTURE_RELEASE: release, FIXTURE_CAPTURE: oldCapture } });
+  const releaseMs = startupMs + 2 * relayMs;
+  const old = run(f, Buffer.from(JSON.stringify(request()) + '\n'), { timeoutMs: startupMs + releaseMs + relayMs,
+    environment: { FIXTURE_RELEASE: release, FIXTURE_RELEASE_MS: String(releaseMs), FIXTURE_CAPTURE: oldCapture } });
   old.catch(() => {});
   try {
     let captured;
-    for (let i = 0; i < 100 && !captured; i += 1) {
+    const capturedBy = Date.now() + startupMs + relayMs;
+    while (Date.now() < capturedBy && !captured) {
       try { captured = JSON.parse(await readFile(oldCapture, 'utf8')); }
       catch (error) { if (error.code !== 'ENOENT') throw error; await delay(20); }
     }
