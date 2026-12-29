@@ -31,9 +31,9 @@ async function syncDirectory(path) {
 }
 
 export async function regularBytes(path, maxBytes = 2_000_000) {
-  const stat = await lstat(path);
+  const stat = await windowsSharingRetry(() => lstat(path));
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) throw error('CORRUPT_STORE', 'Unexpected store file type or size');
-  const data = await readFile(path);
+  const data = await windowsSharingRetry(() => readFile(path));
   if (data.length > maxBytes) throw error('CORRUPT_STORE', 'File exceeded store size limit');
   return data;
 }
@@ -82,7 +82,7 @@ export async function durableWrite(path, value, { immutable = false } = {}) {
     handle = undefined;
     // A hard link publishes an immutable revision atomically and refuses overwrite.
     // Mutable observations and lock tickets use atomic rename of a flushed file.
-    if (immutable) await link(temp, path);
+    if (immutable) await windowsSharingRetry(() => link(temp, path));
     else await windowsSharingRetry(() => rename(temp, path));
     await syncDirectory(resolve(path, '..'));
   } finally {
@@ -96,6 +96,24 @@ function processAlive(pid) {
   catch (err) { if (err.code === 'ESRCH') return false; if (err.code === 'EPERM') return true; throw err; }
 }
 
+// Queue this process's own writers before competing for the cross-process
+// lock. Otherwise a burst of saves needlessly races its own ticket renames.
+const localWriters = new Map();
+export async function withMutex(directory, operation) {
+  const key = resolve(directory);
+  const previous = localWriters.get(key);
+  let release;
+  const current = new Promise(resolve => { release = resolve; });
+  localWriters.set(key, current);
+  try {
+    await previous;
+    return await withFileMutex(key, operation);
+  } finally {
+    if (localWriters.get(key) === current) localWriters.delete(key);
+    release();
+  }
+}
+
 /**
  * Local-file Lamport bakery mutex. Each contender owns a unique ticket path.
  * A dead process's ticket can be ignored without renaming another owner's lock.
@@ -103,7 +121,7 @@ function processAlive(pid) {
  * toward LOCK_TIMEOUT, not takeover. Local coherent filesystem required; this
  * is deliberately not a distributed/network-filesystem lock.
  */
-export async function withMutex(directory, operation) {
+async function withFileMutex(directory, operation) {
   await ensureDirectory(directory);
   const token = `${process.pid}-${randomUUID()}`;
   const path = join(directory, `${token}.ticket.json`);

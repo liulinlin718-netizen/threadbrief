@@ -123,7 +123,15 @@ async function readCommit(directory, scope, revision) {
 export async function readAcceptedReceipt(directory, suppliedScope) {
   const scope = normalizeScope(suppliedScope);
   const location = paths(directory, scope);
-  const names = await inspectDirectory(location.scoped);
+  let names;
+  try { names = await inspectDirectory(location.scoped); }
+  catch (error) {
+    // A regular file in place of the diagnostics parent makes the ledger
+    // unreachable. Windows reports ENOENT and POSIX reports ENOTDIR. Never
+    // treat a malformed ledger or a damaged committed record as missing.
+    if (error.code === 'ENOTDIR' && (await lstat(resolve(location.root, '..'))).isFile()) return null;
+    throw error;
+  }
   if (names === null) return null;
   if (names.some(name => !REVISION_DIRECTORY.test(name))) throw failure('RECEIPT_CORRUPT', 'Unknown entry in scoped receipt ledger');
   let latest = null;

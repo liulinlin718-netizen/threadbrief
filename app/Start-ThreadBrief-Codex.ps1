@@ -48,7 +48,7 @@ foreach ($relative in @('proxy.mjs', 'task-scheduler.mjs', 'background-work.mjs'
   'skill-turn.mjs', 'tool-policy-registration.mjs', 'tool-policy-hook.mjs', 'hook-scope.mjs', 'prompt-scope.mjs', 'child-profile-hook.mjs',
   'mcp-launch-overlay.mjs', 'mcp-gateway.mjs', 'turn-context.mjs', 'mcp-policy.mjs', 'request-overlay.mjs', 'capability-overlay.mjs',
   'skill-config.mjs', 'internal-rpc.mjs', 'receipt-ledger.mjs')) { $dependencies += Join-Path $adapterRoot $relative }
-foreach ($relative in @('storage-io.mjs', 'profile.mjs', 'store.mjs', 'shared-history.mjs', 'version.mjs', 'native-evidence.mjs', 'thread-bindings.mjs', 'panel-service.mjs', 'host-contract.mjs')) {
+foreach ($relative in @('storage-io.mjs', 'profile.mjs', 'store.mjs', 'shared-history.mjs', 'version.mjs', 'native-evidence.mjs', 'thread-bindings.mjs', 'panel-service.mjs', 'host-contract.mjs', 'launcher.mjs')) {
   $dependencies += Join-Path (Join-Path $PSScriptRoot 'lib') $relative
 }
 foreach ($relative in @('index.html', 'cards.html', 'cards.js', 'panel.js', 'panel.css', 'capabilities.js', 'drafts.js', 'history.js')) {

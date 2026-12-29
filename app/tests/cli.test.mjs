@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { existingPanel, localPanel, parsePort, probe, runtimePaths, stopPanel } from '../lib/runtime.mjs';
@@ -22,7 +22,8 @@ const get = async url => {
 const state = url => get(url + '/api/state?view=compact');
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'threadbrief-cli-'));
+  const temporary = await realpath(tmpdir());
+  const root = await mkdtemp(join(temporary, 'threadbrief-cli-'));
   const target = join(root, '卡片 app (test)');
   for (const file of ['server.mjs', 'cli.mjs', 'lib', 'public']) await cp(join(app, file), join(target, file), { recursive: true });
   const paths = runtimePaths(target);
@@ -36,7 +37,7 @@ async function fixture(t) {
   }
   t.after(async () => {
     try { await stopPanel(await json(paths.metadataFile), paths); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep) && basename(root).startsWith('threadbrief-cli-'));
+    assert.ok(dirname(root) === temporary && basename(root).startsWith('threadbrief-cli-'));
     await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   });
   return { root, target, paths, call, thread };
@@ -177,7 +178,7 @@ test('the optional project skill only opens the active task and never removes un
   const directory = join(project, '.agents', 'skills', 'threadbrief-card');
   const open = join(directory, 'scripts', 'open.mjs');
   const invoke = async (args, id = thread) => run(process.execPath, args, {
-    cwd: project, env: { ...process.env, CODEX_THREAD_ID: id }, timeout: 30000, windowsHide: true,
+    cwd: project, encoding: 'utf8', env: { ...process.env, CODEX_THREAD_ID: id }, timeout: 30000, windowsHide: true,
   });
   await invoke([link, project]);
   await invoke([link, project]);
@@ -190,13 +191,16 @@ test('the optional project skill only opens the active task and never removes un
   await cp(link, fixtureLink);
   await invoke([fixtureLink, project]);
   try {
-    await invoke([join(installed, 'cli.mjs'), 'start', '--port', '0', '--json']);
     const result = JSON.parse((await invoke([open])).stdout);
     assert.deepEqual(Object.keys(result), ['url']);
+    const reopened = JSON.parse((await invoke([join(installed, 'cli.mjs'), 'here', '--json'])).stdout);
+    assert.equal(reopened.reused, true);
+    assert.equal(reopened.url, result.url);
     assert.equal((await state(result.url)).thread.id, thread);
     assert.equal((await state(result.url)).config.revision, 0);
   } finally {
-    await invoke([join(installed, 'cli.mjs'), 'stop', '--json']);
+    const stopped = await invoke([join(installed, 'cli.mjs'), 'stop', '--json']);
+    assert.deepEqual(JSON.parse(stopped.stdout), { stopped: true });
   }
   await invoke([fixtureLink, '--remove', project]);
   await mkdir(directory);

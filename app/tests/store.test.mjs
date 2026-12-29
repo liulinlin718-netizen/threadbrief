@@ -7,6 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ThreadStore } from '../lib/store.mjs';
+import { withMutex } from '../lib/storage-io.mjs';
 
 const run = promisify(execFile);
 const scope = { hostId: 'local', accountScope: 'account-A', threadId: 'child-A' };
@@ -82,6 +83,35 @@ test('same-process concurrent CAS permits exactly one revision and detects stale
     const current = await store.get(concurrentScope);
     await assert.rejects(store.save(concurrentScope, { ...current, expectedRevision: 0 }), { code: 'REVISION_CONFLICT' });
   }
+});
+
+test('writers take turns per directory and a failed writer releases the next one', async t => {
+  const { directory } = await fixture(t);
+  const first = join(directory, 'one');
+  const order = [];
+  let start, release;
+  const started = new Promise(resolve => { start = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const a = withMutex(first, async () => {
+    start();
+    await gate;
+    order.push(1);
+    throw new Error('failed write');
+  });
+  await started;
+  const b = withMutex(first, () => order.push(2));
+  const c = withMutex(first, () => order.push(3));
+  try {
+    await withMutex(join(directory, 'two'), () => order.push(0));
+    assert.deepEqual(order, [0]);
+    assert.equal((await readdir(first)).filter(name => name.endsWith('.ticket.json')).length, 1);
+  } finally {
+    release();
+    await assert.rejects(a, /failed write/);
+    await Promise.all([b, c]);
+  }
+  assert.deepEqual(order, [0, 1, 2, 3]);
+  assert.deepEqual(await readdir(first), []);
 });
 
 test('cross-process concurrent CAS never silently loses a committed update', async t => {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, copyFile, cp, readFile, writeFile, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, copyFile, cp, readFile, writeFile, rm, readdir, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -30,7 +30,10 @@ test('Windows PowerShell 5.1 parses the actual launcher chain', { skip: unavaila
 });
 
 test('Windows launcher ignores a stale private catalog, then starts, reuses and recovers a panel', { skip: unavailablePowerShell }, async t => {
-  const root = await mkdtemp(path.join(tmpdir(), 'threadbrief-launcher-'));
+  // Node resolves the entry module to its full name, even when TEMP uses
+  // the Windows 8.3 alias. Compare the actual installation in both checks.
+  const temporary = await realpath(tmpdir());
+  const root = await mkdtemp(path.join(temporary, 'threadbrief-launcher-'));
   const fixture = path.join(root, '\u6d4b\u8bd5 panel');
   const metadataFile = path.join(fixture, '.runtime', 'server.json');
   const binding = { hostId: 'launcher-fixture', accountScope: 'fixture', threadId: randomUUID(), title: '\u6d4b\u8bd5' };
@@ -42,7 +45,7 @@ test('Windows launcher ignores a stale private catalog, then starts, reuses and 
       assert.equal(metadata.registryDirectory, path.join(fixture, '.runtime', 'thread-bindings'));
       try { process.kill(metadata.pid); } catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
-    assert.ok(path.resolve(root).startsWith(path.resolve(tmpdir()) + path.sep));
+    assert.equal(path.dirname(root), temporary);
     assert.ok(path.basename(root).startsWith('threadbrief-launcher-'));
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });

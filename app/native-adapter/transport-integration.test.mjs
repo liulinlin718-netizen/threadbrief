@@ -158,6 +158,7 @@ test('an unwritable diagnostic and receipt directory preserves accepted response
   assert.deepEqual(result.stdout, await readFile(f.env.FIXTURE_EXPECTED_OUTPUT));
   const captured = (await readFile(f.env.FIXTURE_CAPTURE, 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
   assert.equal(captured.length, 2);
+  assert.match(captured.find(x => x.id === 17).params.additionalContext.threadbrief.value, /Fixture profile/u);
   assert.equal(captured.find(x => x.id === 18).params.additionalContext.threadbrief, undefined);
 });
 

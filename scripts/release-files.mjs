@@ -65,8 +65,8 @@ export function checkReleaseMetadata(file, manifest, version) {
 export function checkRequiredFiles(paths) {
   for (const file of ['LICENSE', 'package.json', 'package-lock.json', 'app/cli.mjs', 'app/server.mjs',
     'README.md', 'README.zh-CN.md', 'Start-Panel.cmd', 'Start-ThreadBrief.cmd', 'Start-Cards.cmd', 'Setup-ThreadBrief.cmd',
-    'app/public/index.html', 'app/native-adapter/verified-cli.json', 'scripts/link-skill.mjs',
-    'integrations/threadbrief-card/SKILL.md', 'docs/images/card-profile.png']) {
+    'app/public/index.html', 'app/lib/launcher.mjs', 'app/native-adapter/verified-cli.json', 'scripts/link-skill.mjs',
+    'integrations/threadbrief-card/SKILL.md', 'integrations/threadbrief-card/scripts/open.mjs', 'docs/images/card-profile.png']) {
     if (!paths.has(file)) throw new Error('Missing release file: ' + file);
   }
 }
